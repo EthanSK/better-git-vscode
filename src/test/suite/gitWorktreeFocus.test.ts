@@ -1,3 +1,4 @@
+import { DeferredWorktreePresentation } from '../../gitWorktreePresentation';
 // Non-GUI AppKit handoff state checks; the Mini native suite verifies the real workbench sequence.
 import * as assert from 'assert';
 import { runInNewContext } from 'vm';
@@ -109,6 +110,20 @@ suite('Git worktree focus', () => {
             assert.deepStrictEqual(args.slice(4),['com.openai.codex','','','123']); return {stdout:''};
         }) as any;
         assert.strictEqual(await returnToApp('com.openai.codex','darwin',restore,undefined,undefined,123),undefined);
+    });
+    test('starting review cancels an origin return still waiting for the native process', async () => {
+        const link = new DeferredWorktreePresentation(() => ({ dispose() {} }), () => true);
+        let activated = false;
+        const run = (async (_file: string, _args: string[], options: { signal: AbortSignal }) => {
+            await Promise.resolve();
+            if (!options.signal.aborted) { activated = true; }
+            return { stdout: '' };
+        }) as any;
+        const pending = returnToApp('com.openai.codex', 'darwin', run, undefined, undefined, 123, false, link.beginOriginReturn());
+        link.dispose('review-navigation');
+        await pending;
+        assert.strictEqual(activated, false);
+        assert.strictEqual(link.beginOriginReturn().aborted, false, 'the next link can return normally');
     });
     test('passes only supported editor identifiers and defaults to the existing one-way return', async () => {
         for (const editor of [undefined, 'com.microsoft.VSCode', 'com.microsoft.VSCodeInsiders', 'com.apple.TextEdit', '-e.bad']) {

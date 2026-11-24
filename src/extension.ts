@@ -65,6 +65,22 @@ let confirmOpenedReview: (uri: vscode.Uri, staged: boolean) => void = () => unde
 let requestNavigationScmLookahead: () => void = () => undefined;
 let pendingWorktreePresentation: DeferredWorktreePresentation | undefined;
 let worktreeUsage: WorktreeUsage | undefined;
+// Ethan's “most recently selected” worktree owns review even when its link leaves an older editor open.
+let selectedReviewRoot: vscode.Uri | undefined;
+let openingReviewRoot: vscode.Uri | undefined;
+let reviewWorktreeGeneration = 0;
+const repositoryForReviewUri = (uri: vscode.Uri | undefined) => uri
+    ? vscode.extensions.getExtension<any>("vscode.git")?.exports?.getAPI(1)?.getRepository(uri) : undefined;
+const belongsToReviewWorktree = (uri: vscode.Uri): boolean =>
+    !selectedReviewRoot || repositoryForReviewUri(uri)?.rootUri.toString() === selectedReviewRoot.toString();
+
+const selectReviewWorktree = (root: vscode.Uri): void => {
+    if (selectedReviewRoot?.toString() === root.toString()) { return; }
+    selectedReviewRoot = root;
+    reviewWorktreeGeneration++;
+    invalidateChangeNavigation(false, "review worktree changed");
+    debugLog("nav", `Selected review worktree: ${root.fsPath}`);
+};
 const reviewFilePositions = new ReviewFilePositions();
 let trackedPositionTab: vscode.Tab | undefined;
 let trackedPositionInput: unknown;
@@ -303,22 +319,36 @@ const startIndexTransitionObservation = async (context: vscode.ExtensionContext)
         return;
     }
 
-    const attachedRoots = new Set<string>();
+    const subscriptionsByRoot = new Map<string, vscode.Disposable[]>();
+    context.subscriptions.push(new vscode.Disposable(() => {
+        for (const listeners of subscriptionsByRoot.values()) {
+            listeners.forEach(listener => listener.dispose());
+        }
+        subscriptionsByRoot.clear();
+    }));
     const attach = (repo: any): void => {
         const uri = repo?.rootUri?.toString();
         if (uri && !repositoryDiscoveryOrder.has(uri)) {
             repositoryDiscoveryOrder.set(uri, nextRepositoryDiscoveryOrder++);
         }
         const repoRoot = String(repo?.rootUri?.fsPath ?? "");
-        if (!repoRoot || attachedRoots.has(repoRoot)) {
+        if (!repoRoot || subscriptionsByRoot.has(repoRoot)) {
             return;
         }
-        attachedRoots.add(repoRoot);
+        const listeners: vscode.Disposable[] = [];
+        subscriptionsByRoot.set(repoRoot, listeners);
+        if (typeof repo.ui?.onDidChange === "function") {
+            listeners.push(repo.ui.onDidChange(() => {
+                if (repo.ui.selected && vscode.window.state.focused && !openingReviewRoot) {
+                    selectReviewWorktree(repo.rootUri);
+                }
+            }));
+        }
         void stageTransactionObserver?.prepare(repoRoot).catch((error) => {
             debugLog("stage-undo", `Could not prepare ${repoRoot}: ${String(error)}`);
         });
         if (typeof repo?.state?.onDidChange === "function") {
-            context.subscriptions.push(repo.state.onDidChange(() => {
+            listeners.push(repo.state.onDidChange(() => {
                 // Native Git staging keeps the reviewed editor visible while it
                 // changes the index. Save that view with the observed receipt.
                 const view = captureActiveStageUndoView();
@@ -353,6 +383,8 @@ const startIndexTransitionObservation = async (context: vscode.ExtensionContext)
     }
     if (typeof git.onDidCloseRepository === "function") {
         context.subscriptions.push(git.onDidCloseRepository((repo: any) => {
+            subscriptionsByRoot.get(repo.rootUri.fsPath)?.forEach(listener => listener.dispose());
+            subscriptionsByRoot.delete(repo.rootUri.fsPath);
             repositoryDiscoveryOrder.delete(repo.rootUri.toString());
             const prefix = repo.rootUri.toString().replace(/\/$/, "") + "/";
             reviewFilePositions.retain(file => !file.startsWith(prefix));
@@ -1308,7 +1340,10 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     context.subscriptions.push(worktreePresentation);
     pendingWorktreePresentation = worktreePresentation;
     context.subscriptions.push(vscode.window.onDidChangeWindowState(state => {
-        if (worktreeWindowFocused && !state.focused) { worktreeFocusLossGeneration++; }
+        if (worktreeWindowFocused && !state.focused) {
+            worktreeFocusLossGeneration++;
+            worktreePresentation.cancelOriginReturn();
+        }
         worktreeWindowFocused = state.focused;
         worktreeUsage?.focusChanged(state.focused);
     }),
@@ -1319,6 +1354,14 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     const canFocusWorktreeWindow = process.platform === "darwin"
         ? vscode.commands.getCommands().then(commands => commands.includes(focusWindowCommand), () => false)
         : Promise.resolve(false);
+    const takeOverWorktree = (reason: "cursor-move" | "document-edit", uri: vscode.Uri) => {
+        worktreePresentation.dispose(reason);
+        openingReviewRoot = undefined;
+        // The old diff may still be visible while a different worktree loads. A deliberate click or edit
+        // there takes ownership back, even though VS Code did not change the active tab.
+        const repo = repositoryForReviewUri(toFilePathUri(uri));
+        if (repo) { selectReviewWorktree(repo.rootUri); }
+    };
     const openWorktree = (root?: vscode.Uri, sourceLink?: vscode.Uri, forwarded = false): Promise<void> => {
         worktreeUsage?.finish("newer-link");
         // Env Worktree clicks only; palette opens and automatic diff reveals are not human review evidence.
@@ -1328,7 +1371,13 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         const usage = worktreeUsage;
         worktreePresentation.dispose("newer-link");
         const initialPresentationIsCurrent = worktreePresentation.checkpoint();
+        const originReturnSignal = worktreePresentation.beginOriginReturn();
         const generation = ++worktreeLinkGeneration;
+        openingReviewRoot = root;
+        if (root && !belongsToReviewWorktree(root)) {
+            reviewWorktreeGeneration++;
+            invalidateChangeNavigation(false, "new worktree link");
+        }
         const receivedAt = Date.now();
         const presentationExpiresAt = performance.now() + WORKTREE_PRESENTATION_MAX_AGE_MS;
         debugLog("worktree-link", `Received #${generation} for ${root?.fsPath ?? "selected worktree"}; focused=${vscode.window.state.focused}, host=${process.pid}, Code=${process.env.VSCODE_PID ?? "unknown"}.`);
@@ -1368,8 +1417,10 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                         config.get<string>("worktreeLinkReturnApp", "")) !== pending.destination) { return; }
                 // Check the receiving Code process inside AppKit too: a browser switch during native
                 // process startup must win, even when the host has not received its focus event yet.
-                try { await returnToApp(pending.destination, process.platform, undefined, undefined, undefined, pending.editorProcessId); }
-                catch (error) { debugLog("worktree-focus", String(error)); }
+                const signal = originReturnSignal;
+                if (signal.aborted) { return; }
+                try { await returnToApp(pending.destination, process.platform, undefined, undefined, undefined, pending.editorProcessId, false, signal); }
+                catch (error) { if (!signal.aborted) { debugLog("worktree-focus", String(error)); } }
             };
             const handoff = async () => {
                 // Ethan (2026-11-06): finish Source Control first, then return to Codex once. Activating
@@ -1474,6 +1525,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 await handoff();
                 return true;
             }, undefined, report);
+            if (isCurrent()) { openingReviewRoot = undefined; }
             if (sentToOwner) {
                 progress?.finish("Sent to the worktree window");
                 debugLog("worktree-link", `Sent #${generation} to the window that already owns the worktree.`);
@@ -1531,7 +1583,10 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 }, presentationExpiresAt);
             }
         });
-        worktreeLinkQueue = next.catch(() => { progress?.finish("Could not open the worktree"); });
+        worktreeLinkQueue = next.catch(() => {
+            if (isCurrent()) { openingReviewRoot = undefined; }
+            progress?.finish("Could not open the worktree");
+        });
         return next;
     };
     const editorProcessId = Number(process.env.VSCODE_PID);
@@ -2285,7 +2340,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 return;
             }
             const target = origin?.held ? origin.change.uri : currentReviewUri;
-            if (target) {
+            if (target && belongsToReviewWorktree(target)) {
                 const changes = distinctUnstagedChanges(await getFileChanges(target));
                 check(); // Focus loss may retire this hold while Git's file list is loading.
                 const anchorIndex = changes.findIndex(change => change.uri.toString() === target.toString());
@@ -2937,7 +2992,9 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             if (event.textEditor === visibleEditorForActiveTab() &&
                 (event.kind === vscode.TextEditorSelectionChangeKind.Mouse || event.kind === vscode.TextEditorSelectionChangeKind.Keyboard)) {
                 worktreeUsage?.reviewInput("cursor-move", currentReviewFileUri()?.fsPath);
-                worktreePresentation.dispose("cursor-move");
+                if (openingReviewRoot || event.kind === vscode.TextEditorSelectionChangeKind.Mouse) {
+                    takeOverWorktree("cursor-move", event.textEditor.document.uri);
+                } else { worktreePresentation.dispose("cursor-move"); }
                 invalidateChangeNavigation(true, "manual editor selection");
                 // A manual cursor move is no longer a Better Git-selected hunk. Clear immediately instead of
                 // spawning a Git diff on every arrow-key repeat; the next Better Git navigation repaints it.
@@ -2967,7 +3024,8 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             // — Claude Fable 5.2
             if (event.document.isDirty) {
                 worktreeUsage?.reviewInput("document-edit", currentReviewFileUri()?.fsPath);
-                worktreePresentation.dispose("document-edit");
+                if (openingReviewRoot) { takeOverWorktree("document-edit", event.document.uri); }
+                else { worktreePresentation.dispose("document-edit"); }
             }
             // Stale hunk coordinates follow any content change, whoever made it.
             if (event.contentChanges.length) {
@@ -3618,6 +3676,8 @@ const openWorktreeInSourceControl = async (requestedRoot?: vscode.Uri, isCurrent
         if (!repository || await fs.promises.realpath(repository.rootUri.fsPath) !== canonicalRoot) {
             throw new Error("No git worktree found at this path.");
         }
+        if (!isCurrent()) { return false; }
+        selectReviewWorktree(repository.rootUri);
         // openRepository returns before its first status scan settles. Await
         // that one repository, otherwise a new dirty worktree appears clean.
         report?.("Reading Git status");
@@ -3812,19 +3872,18 @@ const getFileChanges = async (preferredUri?: vscode.Uri): Promise<FileChange[]> 
     if (!git) {
         return []; // git extension not present / not activated yet -> no changes, callers no-op gracefully
     }
-    const workspaceUri = vscode.workspace.workspaceFolders?.map((ws) => ws.uri)[0];
-    // An explicit preferredUri belongs to a command target that must remain stable even if focus is elsewhere
-    // (currently the persistent last-staged badge). Otherwise prefer the repo that owns the file CURRENTLY
-    // BEING REVIEWED (tab-derived, focus-independent) so normal navigation stays within the active repo.
-    // Fall back to the first workspace folder's repo, then the shared getPrimaryRepository() (the same
-    // "pick the primary repo" predicate the worktree-collapse uses) instead of a raw git.repositories[0].
-    // Null-check the result so a still-scanning window returns [] rather than throws.
-    const reviewUri = preferredUri ? undefined : await currentReviewFileUriAsync();
-    const activeRepo =
-        (preferredUri && git.getRepository(preferredUri)) ||
-        (reviewUri && git.getRepository(reviewUri)) ||
-        git.getRepository(workspaceUri?.path) ||
-        getPrimaryRepository();
+    // Explicit callers such as Undo and the last-staged badge own their exact target.
+    // A linked root can close or be nested in another repository. Neither case transfers ownership.
+    if (preferredUri) {
+        const repo = git.getRepository(preferredUri);
+        return repo ? repositoryFileChanges(repo) : [];
+    }
+    if (selectedReviewRoot) {
+        const repo = git.getRepository(selectedReviewRoot);
+        return repo?.rootUri.toString() === selectedReviewRoot.toString() ? repositoryFileChanges(repo) : [];
+    }
+    const reviewUri = await currentReviewFileUriAsync();
+    const activeRepo = (reviewUri && git.getRepository(reviewUri)) || getPrimaryRepository();
     if (!activeRepo) {
         return []; // no repositories populated yet / non-git workspace -> no changes, callers no-op gracefully
     }
@@ -5840,6 +5899,10 @@ const observeNavigationTab = (): void => {
     if (tab !== navigationTab || group !== navigationGroup) {
         navigationTab = tab;
         navigationGroup = group;
+        if (!navigationOwnTabChange && !openingReviewRoot && vscode.window.state.focused) {
+            const repo = repositoryForReviewUri(currentReviewFileUri());
+            if (repo) { selectReviewWorktree(repo.rootUri); }
+        }
         const previewOwner = ownedMouseStagePreview;
         const delayedOwnedPreview = previewOwner?.request === latestMouseHoldRequest
             && currentReviewFileUri()?.toString() === previewOwner?.uri;
@@ -5918,11 +5981,18 @@ const serializeChangeNavigation = (
 ): Promise<void> => {
     const label = traceLabel ?? (commitCapturedStage ? "captured-stage" : undefined);
     const queuedAt = label ? performance.now() : 0;
+    // A hold arriving while a different link is loading must neither cancel that link nor arm the old editor.
+    if (openingReviewRoot && repositoryForReviewUri(currentReviewFileUri())?.rootUri.toString()
+        !== openingReviewRoot.toString()) {
+        pendingWorktreePresentation?.cancelOriginReturn();
+        return Promise.resolve();
+    }
     pendingWorktreePresentation?.dispose("review-navigation");
     worktreeUsage?.reviewInput("review-navigation", currentReviewFileUri()?.fsPath);
     observeNavigationTab();
     queuedNavigationOperations++;
     const generation = changeNavigationGeneration;
+    const worktreeGeneration = reviewWorktreeGeneration;
     const check = () => {
         observeNavigationTab();
         if (generation !== changeNavigationGeneration) {
@@ -5934,6 +6004,7 @@ const serializeChangeNavigation = (
         try {
             // An already-released, captured stage is a Git transaction. UI movement may
             // cancel its later navigation, but must not silently discard the transaction.
+            if (worktreeGeneration !== reviewWorktreeGeneration) { return; }
             if (!commitCapturedStage) { check(); }
             await operation(check);
             requestNavigationScmLookahead();
@@ -6083,7 +6154,7 @@ const navigateWithMouseOrigin = (
             let active = await getActiveChange();
             const uri = await getActiveFileUri();
             check();
-            if (uri && active && active.staged !== true) {
+            if (uri && belongsToReviewWorktree(uri) && active && active.staged !== true) {
                 const matches = (await getFileChanges(uri)).filter(change => change.uri.toString() === uri.toString());
                 check();
                 const change = matches.find(candidate => !candidate.staged);
@@ -6167,6 +6238,7 @@ const stageReviewHoldOrigin = (
         if (latestMouseHoldRequest === request) { latestMouseHoldRequest = undefined; }
         const label = `${mouseSourceLabel(source)} ${mouseDirectionLabel(direction)}`;
         if (!origin) { mouseDebug(`${label} release ignored, no press in progress.`); return; }
+        if (!belongsToReviewWorktree(origin.change.uri)) { return; }
         if (origin.direction !== direction) { mouseDebug(`${label} release ignored, direction changed.`); return; }
         if (requestedAt < origin.requestedAt) { mouseDebug(`${label} release ignored, event order was invalid.`); return; }
         if (origin.held !== held || origin.holdRequest !== request) { mouseDebug(`${label} release ignored, hold ownership changed.`); return; }
@@ -6454,7 +6526,7 @@ const stageCurrentFile = async () => {
     }
     const gitExtension = vscode.extensions.getExtension<any>("vscode.git")!.exports;
     const git = gitExtension.getAPI(1);
-    const activeRepo = git.getRepository(currentUri) || git.repositories[0];
+    const activeRepo = git.getRepository(currentUri);
     if (activeRepo) {
         const stagedFromTab = vscode.window.tabGroups.activeTabGroup.activeTab;
         // Route through the single stage chokepoint: stages (same as clicking the + in Source Control) AND
@@ -6543,6 +6615,7 @@ const stageSelectedFilesAndAdvance = async (
     lastStaged?: vscode.Uri
 ): Promise<boolean> => {
     if (selected.length === 0) { return false; }
+    const worktreeGeneration = reviewWorktreeGeneration;
     const selectedKeys = selected.map(change => change.uri.toString());
     const git = vscode.extensions.getExtension<any>("vscode.git")?.exports?.getAPI(1);
     const repo = git?.getRepository(selected[0].uri);
@@ -6569,6 +6642,7 @@ const stageSelectedFilesAndAdvance = async (
         ? after ?? before ?? remaining[0]
         : before ?? after ?? remaining[remaining.length - 1];
     const activeWasSelected = advance && selectedKeys.includes((await getActiveFileUri())?.toString() ?? "");
+    if (worktreeGeneration !== reviewWorktreeGeneration || !belongsToReviewWorktree(selected[0].uri)) { return false; }
     await stageBatchThroughExtension(repo, selected.map(change => change.uri),
         selected.map(change => stageUndoViewFromMouseReview(change.uri, priorView)).find(view => view), false,
         // Selection membership is stored in SCM order for exact staging/Undo. Display its END in
@@ -6608,7 +6682,7 @@ const stageCurrentFileAndAdvance = async (
 
     const currentUri = capturedChange?.uri ?? await getActiveFileUri();
     check();
-    if (!currentUri) {
+    if (!currentUri || !belongsToReviewWorktree(currentUri)) {
         debugLog("stage-flow", `${direction}: skipped, no active review file`);
         return;
     }
@@ -6624,61 +6698,21 @@ const stageCurrentFileAndAdvance = async (
 
     // Resolve the repository from the CURRENT file (not just the first workspace folder) so a multi-root
     // workspace stages against the right repo and computes the next file from the right state.
-    const activeRepo = git.getRepository(currentUri) || git.repositories[0];
+    const activeRepo = git.getRepository(currentUri);
     if (!activeRepo) {
         return;
     }
 
-    const currentNormalized = currentUri.path.slice(1).replace(/\\/g, "/").toLowerCase();
-    const pathMatches = (uri: vscode.Uri) => uri.path.toLowerCase().endsWith(currentNormalized);
-
-    // BUG 4 FIX (v1.2.9 — stage-and-advance was a silent no-op on a merge-conflict file, and skipped conflicts
-    // as advance targets). Route BOTH the safety guard AND the advance-target list through the ONE shared list
-    // builder getFileChanges() — the SAME list next/previous-scm-change navigation uses — so the stage-and-
-    // advance family can reach + progress through EXACTLY the entries the nav family can. Previously the guard
-    // checked only index/working/untracked (NEVER state.mergeChanges), so a pure merge-conflict file failed the
-    // guard and this function returned as a silent no-op (no stage, no advance, no message), stranding the user
-    // on the conflict; and the advance list (getUnstagedUris) also omitted merges, so advancing from a normal
-    // file skipped over conflicts — an asymmetry with keyboard nav, which walks through them. getFileChanges
-    // includes merge conflicts (as staged:false entries) in the correct SCM order, so deriving both from it
-    // fixes both parts with no divergent merge-only branch. Read it BEFORE staging: getFileChanges snapshots
-    // activeRepo.state at call time, so the target is computed against the pre-stage state (deterministic).
-    const allChanges = await getFileChanges(currentUri);
-    check();
-
-    // SAFETY GUARD: only act if the active file is actually a change (staged, unstaged, untracked, OR a merge
-    // conflict). Without this, an accidental stage-and-advance while editing a clean/unrelated file would run
-    // git add as a no-op then close that editor — a nasty surprise. Testing membership against getFileChanges()
-    // keeps this guard and the advance list below reading from the SAME set, so they can never diverge again.
-    if (!allChanges.some((c) => pathMatches(c.uri))) {
-        debugLog("stage-flow", `${direction}: skipped, review file is not a Git change: ${currentUri.fsPath}`);
+    // Only a live unstaged entry can be staged. A retained working diff can still look unstaged
+    // after Git moves its file to the index. Opening the Index side on that press would move the view.
+    const advanceTargets = distinctUnstagedChanges(repositoryFileChanges(activeRepo));
+    const currentIndex = advanceTargets.findIndex(change => change.uri.toString() === currentUri.toString());
+    if (currentIndex < 0) {
+        debugLog("stage-flow", `${direction}: no unstaged entry for ${currentUri.fsPath}`);
         return;
     }
-
-    // The advance targets are the NON-STAGED entries (tracked unstaged + untracked/new + merge conflicts) in
-    // SCM nav order. Staged entries are excluded because there's nothing to stage-and-advance FROM on them (the
-    // staged-side early-return above already handled that case). Untracked/new files ARE included (git.openChange
-    // opens them as a diff vs an empty original), so stage-and-advance lands on a brand-new file too.
-    const advanceTargets = allChanges.filter((c) => !c.staged);
-
-    const currentIndex = advanceTargets.findIndex((change) => pathMatches(change.uri));
-    // Where to land after staging, by direction:
-    //   "next"     -> the file AFTER the current one (top-to-bottom review); if it was the LAST, fall back to
-    //                 the PREVIOUS one so we don't strand you. Not in the list -> the FIRST unstaged file.
-    //   "previous" -> the file BEFORE the current one (bottom-to-top review); if it was the FIRST, fall back
-    //                 to the NEXT one. Not in the list -> the LAST unstaged file.
-    // The ?? handles the boundary; for the only-file case the fallback index is out of range and returns
-    // undefined (-> keep the editor below, nothing left to review). NOTE: this end-of-list guard is exactly
-    // what the mouse (F18/F19) + the "+" button inherit for free — they call this SAME function, so the
-    // at-the-end/at-the-bottom behavior is identical no matter how stage-and-advance is triggered.
-    let targetUnstagedChange: FileChange | undefined;
-    if (currentIndex === -1) {
-        targetUnstagedChange = direction === "next" ? advanceTargets[0] : advanceTargets[advanceTargets.length - 1];
-    } else if (direction === "next") {
-        targetUnstagedChange = advanceTargets[currentIndex + 1] ?? advanceTargets[currentIndex - 1];
-    } else {
-        targetUnstagedChange = advanceTargets[currentIndex - 1] ?? advanceTargets[currentIndex + 1];
-    }
+    const offset = direction === "next" ? 1 : -1;
+    const targetUnstagedChange = advanceTargets[currentIndex + offset] ?? advanceTargets[currentIndex - offset];
 
     // Stage the whole current file — equivalent to clicking the + next to it in the Source Control view.
     // CRITICAL ORDERING: we stage (and record last-staged) via the chokepoint HERE, BEFORE advancing the
@@ -6804,10 +6838,10 @@ const currentReviewFileUriAsync = async (): Promise<vscode.Uri | undefined> => {
 const activeNavFilePath = async (): Promise<string | undefined> => {
     const fromTab = await currentReviewFileUriAsync() ?? vscode.window.activeTextEditor?.document.uri;
     if (fromTab) {
-        return fromTab.path;
+        return belongsToReviewWorktree(fromTab) ? fromTab.path : undefined;
     }
     const fallback = await getActiveFilePath(); // last-ditch, non-textual (image) case only
-    return fallback || undefined;
+    return fallback && belongsToReviewWorktree(vscode.Uri.file(fallback)) ? fallback : undefined;
 };
 
 // Returns the on-disk file:// Uri of the active editor. A staged diff's modified side uses the `git`

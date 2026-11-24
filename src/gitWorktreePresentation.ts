@@ -20,6 +20,17 @@ export type WorktreePresentationEndReason = "cancelled" | "newer-link" | "cursor
 export class DeferredWorktreePresentation implements Disposable {
     private listener?: Disposable;
     private generation = 0;
+    private originReturn?: AbortController;
+    // Even after the editor opens, a slow-starting native origin return still belongs to this link.
+    beginOriginReturn(): AbortSignal {
+        this.cancelOriginReturn();
+        this.originReturn = new AbortController();
+        return this.originReturn.signal;
+    }
+    cancelOriginReturn(): void {
+        this.originReturn?.abort();
+        this.originReturn = undefined;
+    }
     private expiryTimer?: NodeJS.Timeout;
     lastInterruption?: WorktreePresentationEndReason;
     constructor(private readonly subscribe: (listener: () => void) => Disposable,
@@ -87,6 +98,7 @@ export class DeferredWorktreePresentation implements Disposable {
     }
 
     dispose(reason: WorktreePresentationEndReason = "cancelled"): void {
+        this.cancelOriginReturn();
         this.lastInterruption = reason;
         this.generation++;
         this.clearListener(reason);

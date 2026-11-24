@@ -317,6 +317,103 @@ suite('Worktree link E2E', () => {
         assert.strictEqual(activePath(), path.join(target, 'review.txt'));
         fs.writeFileSync(path.join(root, 'review.txt'), 'base\n');
     });
+    test('a new worktree link retires an armed Razer hold from the previous worktree', async () => {
+        await resetTarget();
+        const hold = { source: 'razer', direction: 'next' };
+        fs.writeFileSync(path.join(root, 'review.txt'), 'older work\n');
+        fs.writeFileSync(path.join(target, 'review.txt'), 'newer work\n');
+        try {
+            await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', vscode.Uri.file(root));
+            await vscode.commands.executeCommand('git.openChange', vscode.Uri.file(path.join(root, 'review.txt')));
+            await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+            await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', 'razer');
+            await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', vscode.Uri.file(target));
+            await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+            assert.strictEqual(activePath(), path.join(target, 'review.txt'));
+            assert.strictEqual(runGit(root, 'diff', '--cached', '--name-only'), '');
+            assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '');
+
+            // A fresh press belongs to the new worktree, including its own Undo.
+            await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+            await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', 'razer');
+            await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+            assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only').trim(), 'review.txt');
+            await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+            assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '');
+        } finally {
+            runGit(root, 'restore', '--staged', '--worktree', 'review.txt');
+        }
+    });
+    test('a Razer hold while a different worktree is loading cannot cancel the link or stage the old file', async () => {
+        await resetTarget();
+        const old = vscode.Uri.file(path.join(root, 'review.txt'));
+        const chosen = vscode.Uri.file(target);
+        fs.writeFileSync(old.fsPath, 'old file\n');
+        fs.writeFileSync(path.join(target, 'review.txt'), 'new file\n');
+        await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', chosen);
+        await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', vscode.Uri.file(root));
+        await vscode.commands.executeCommand('git.openChange', old);
+        const prototype = Object.getPrototypeOf(git.getRepository(chosen));
+        const status = prototype.status;
+        let entered!: () => void;
+        let release!: () => void;
+        const started = new Promise<void>(resolve => { entered = resolve; });
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        prototype.status = async function (...args: unknown[]) {
+            if (this.rootUri.fsPath === target) { entered(); await gate; }
+            return status.apply(this, args);
+        };
+        const opening = vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', chosen);
+        try {
+            await Promise.race([started, new Promise((_, reject) => setTimeout(() => reject(new Error('Link never requested status')), 5000))]);
+            const hold = { source: 'razer', direction: 'next' };
+            await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+            await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', 'razer');
+            await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+        } finally {
+            release();
+            prototype.status = status;
+            await opening;
+            fs.writeFileSync(old.fsPath, 'base\n');
+        }
+        assert.strictEqual(activePath(), path.join(target, 'review.txt'));
+        assert.strictEqual(runGit(root, 'diff', '--cached', '--name-only'), '');
+        assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '');
+    });
+    test('a clean linked worktree owns Next and Stage even with the previous dirty editor visible', async () => {
+        await resetTarget();
+        runGit(target, 'clean', '-fd');
+        const old = vscode.Uri.file(path.join(root, 'review.txt'));
+        fs.writeFileSync(old.fsPath, 'old change\n');
+        try {
+            await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', vscode.Uri.file(root));
+            await vscode.commands.executeCommand('git.openChange', old);
+            await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', vscode.Uri.file(target));
+            const retained = vscode.window.tabGroups.activeTabGroup.activeTab;
+            assert.strictEqual(activePath(), old.fsPath);
+            const hold = { source: 'razer', direction: 'next' };
+            await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+            await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', 'razer');
+            await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+            await vscode.commands.executeCommand('better-git-vscode.stage-and-next-changed-file');
+            await vscode.commands.executeCommand('better-git-vscode.next-scm-change');
+            assert.strictEqual(runGit(root, 'diff', '--cached', '--name-only'), '');
+            assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '');
+            assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab, retained);
+            fs.writeFileSync(path.join(target, 'review.txt'), 'new change after the link\n');
+            await git.getRepository(vscode.Uri.file(target)).status();
+            await vscode.commands.executeCommand('better-git-vscode.next-scm-change');
+            assert.strictEqual(activePath(), path.join(target, 'review.txt'));
+
+            // Intentionally selecting the old diff again makes its worktree current.
+            await vscode.commands.executeCommand('git.openChange', old);
+            await vscode.commands.executeCommand('better-git-vscode.stage-and-next-changed-file');
+            assert.strictEqual(runGit(root, 'diff', '--cached', '--name-only').trim(), 'review.txt');
+            assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '');
+        } finally {
+            runGit(root, 'restore', '--staged', '--worktree', 'review.txt');
+        }
+    });
     test('a staged-only link ignores hold-to-stage and preserves its index', async () => {
         await resetTarget();
         runGit(target, 'clean', '-fd');

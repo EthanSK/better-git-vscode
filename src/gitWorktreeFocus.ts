@@ -92,7 +92,8 @@ export async function returnToApp(
     editorBundleId?: string,
     editorProcessId?: number,
     expectedFrontProcessId?: number,
-    focusExactWindow = false
+    focusExactWindow = false,
+    signal?: AbortSignal
 ): Promise<"origin-active" | "editor-active" | undefined> {
     const bundleId = normalizeReturnApp(destination);
     if (platform !== "darwin" || !bundleId) { return; }
@@ -111,7 +112,7 @@ export async function returnToApp(
         args.push(validPid(expectedFrontProcessId) ? String(expectedFrontProcessId) : "");
     }
     if (useWindowCommand) { args.push("window"); }
-    const result = await run("/usr/bin/osascript", args, { timeout: 5000 });
+    const result = await run("/usr/bin/osascript", args, signal ? { timeout: 5000, signal } : { timeout: 5000 });
     // Normal one-way return has no acknowledgement. Keep Editor Front returns
     // once the origin is visible and delegates exact window focus to VS Code.
     const acknowledged = result?.stdout?.toString().trim();

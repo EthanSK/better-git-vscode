@@ -1,3 +1,11 @@
+## 2026-11-24 — Worktree selection owns mouse review
+
+Two real-Git VS Code tests reproduced wrong-worktree staging in the 1.2.189 package. A hold armed in one worktree survived a link to another. A clean link also kept the previous dirty editor visible, and a fresh hold staged that editor's file. Check both Git indexes as well as the active tab. The live incident log showed the link opened its intended file and the first Razer hold lost focus. It did not record which event selected the other file.
+
+A link and a deliberate repository or editor selection now set the review worktree in the receiving window. Switching roots retires the former gesture. While a different link is loading, input cannot stage the old editor or cancel the new link. A slow one-way native return to the originating app can be interrupted by review input. Within a single worktree, moving the cursor during a hold retains its marked files, and an already-started Git add retains its Undo receipt.
+
+A retained working diff can look unstaged after Git moves the file to the index. Stage & Next must find an actual unstaged entry before writing or changing the editor. For split-editor burst tests, count from the first real review step. The first press deliberately anchors at the visible viewport, whose top can differ from the line passed to VS Code's reveal command.
+
 ## 2026-11-19 — Two-speed Eyes wheel and staged row highlighting
 
 Only Agentic Mouse’s timestamped physical Eyes wheel uses the faster step. A fresh same-direction detent within 150 ms of a continuing spin can select the furthest fully presented change in the current visible range. During editor work, a detent can update the measured speed but cannot enqueue movement. A pause, reversal or new hold starts with a precise step. The existing file boundary and release paths still own marking and Undo.

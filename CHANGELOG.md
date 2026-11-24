@@ -1,5 +1,10 @@
 # Change Log
 
+## 1.2.191
+
+- Switching worktrees clears the previous mouse hold. Next and Stage follow the selected worktree even when its previous editor stays open.
+- Starting review cancels a pending return to the app that opened the link. Stage & Next leaves a fully staged file in place.
+
 ## 1.2.189
 
 - Worktree link notifications show the action first, followed by the worktree name and Better Git. The status bar shows the current step first.
