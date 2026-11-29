@@ -8,6 +8,8 @@ Two independent cases also failed on the previous bundle. A held wheel with no r
 
 The 1.3.0 package passed 275 non-GUI tests, 23 focused extension-host tests and seven native Source Control scenarios on the Mini. These drove the mouse keybindings and timestamped wheel handler. They did not operate physical mouse hardware.
 
+Marketplace verification matched the 1.3.0 VSIX (SHA-256 `9ec542050b3c1f7a8ec68fa41ff8499afafb4da81a2a69d8a059f03469c19a43`). Working window 1 logged 1.3.0 activation at 01:31:27 UTC. The unversioned Gallery install retained the trial pin. Enabling **Auto Update** from the Better Git extension row’s context menu cleared it without opening an extension detail tab. All ten installed files matched. The active staged diff and Source Control sidebar were restored with foreground focus preserved.
+
 ## 2026-11-24 — Worktree selection owns mouse review
 
 Two real-Git VS Code tests reproduced wrong-worktree staging in the 1.2.189 package. A hold armed in one worktree survived a link to another. A clean link also kept the previous dirty editor visible, and a fresh hold staged that editor's file. Check both Git indexes as well as the active tab. The live incident log showed the link opened its intended file and the first Razer hold lost focus. It did not record which event selected the other file.
