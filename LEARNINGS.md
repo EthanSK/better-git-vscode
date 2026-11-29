@@ -1,6 +1,6 @@
 ## 2026-11-29 — Start review from the clicked Changes row
 
-The installed 1.2.191 bundle reproduced the reported jump on the Mac Mini with the diff already open. In Name order, `tsconfig.base.json` was row seven of eight. The first held Next wheel step opened row one, `01-first.md`, because Better Git walked the separate path order. The Path control correctly moved to its adjacent row. Ethan’s original VS Code log captured the file and wheel step but omitted the native sort mode.
+The installed 1.2.191 bundle reproduced the reported jump on the Mac Mini with the diff already open. In Name order, `tsconfig.base.json` was row seven of eight. The first held Next wheel step opened row one, `01-first.md`, because Better Git walked the separate path order. A separate Previous run from row six in Name order jumped to row one on 1.2.191 and correctly moved to row five on 1.3.0. The Path control correctly moved to its adjacent row. Ethan’s original VS Code log captured the file and wheel step but omitted the native sort mode.
 
 Use the native SCM view/sort context in the mouse shortcuts. The down event captures that order for the gesture, including release. Other commands use the last observed order in that window or the configured defaults. Test using a real SCM row click, not only a programmatically opened editor. Test the toolbar against a different configured default, duplicate basenames, and both the marked files and the exact index after Undo.
 

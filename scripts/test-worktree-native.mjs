@@ -290,7 +290,7 @@ try {
             : testTreeSort
             ? [['previous', 'a.txt', 'zz-last.txt'], ['next', 'c.txt', 'd.txt']]
             : testNameSort || testToolbarSort
-            ? [['next', 'tsconfig.base.json', 'zz-last.txt'], ['next', 'd.txt', 'review.ts'], ['previous', 'a.txt', '01-first.md'], ['next', 'review.ts', 'tsconfig.base.json']]
+            ? [['next', 'tsconfig.base.json', 'zz-last.txt'], ['next', 'd.txt', 'review.ts'], ['previous', 'review.ts', 'd.txt'], ['previous', 'a.txt', '01-first.md'], ['next', 'review.ts', 'tsconfig.base.json']]
             : [['next', 'c.txt', 'd.txt'], ['previous', 'c.txt', 'b.txt'], ['next', 'b.txt', 'c.txt'], ['previous', 'd.txt', 'c.txt'], ['next', 'tsconfig.base.json', '01-first.md']];
         for (const [direction, start, neighbor] of cases) {
             await clickFile(start);
