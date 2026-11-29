@@ -21,3 +21,12 @@ export const GitStatus = {
     BOTH_DELETED: 17,
     BOTH_MODIFIED: 18,
 } as const;
+
+
+// Native SCM sorts by the Git decoration tooltip, then by path within each status. — GPT-6.2 Astra
+export const gitStatusText = [
+    "Index Modified", "Index Added", "Index Deleted", "Index Renamed", "Index Copied",
+    "Modified", "Deleted", "Untracked", "Ignored", "Intent to Add", "Intent to Rename",
+    "Type Changed", "Conflict: Added By Us", "Conflict: Added By Them", "Conflict: Deleted By Us",
+    "Conflict: Deleted By Them", "Conflict: Both Added", "Conflict: Both Deleted", "Conflict: Both Modified",
+] as const;

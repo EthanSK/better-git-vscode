@@ -23,6 +23,12 @@ const testLinkReceipt = process.argv.includes('--link-receipt');
 const testLinkStayBackground = testEarlyHandoff || testLinkReceipt || process.argv.includes('--link-stay-background');
 const testReturnApp = process.argv.includes('--return-app');
 const testKeyboardRepeat = process.argv.includes('--keyboard-repeat');
+const testSelectedStart = process.argv.includes('--selected-start');
+const testNameSort = process.argv.includes('--selected-name-sort');
+const testToolbarSort = process.argv.includes('--selected-toolbar-sort');
+const testTreeSort = process.argv.includes('--selected-tree-sort');
+const testStatusSort = process.argv.includes('--selected-status-sort');
+const testClickedReview = testSelectedStart || testNameSort || testToolbarSort || testTreeSort || testStatusSort;
 const testHeldClick = process.argv.includes('--held-click');
 const testMergeLink = process.argv.includes('--merge-link');
 const testNoUnstaged = process.argv.includes('--no-unstaged');
@@ -76,9 +82,17 @@ for (const [directory, count] of [['bulk-staged', 330], ['bulk-working', 391]]) 
     }
 }
 git(largeRepo, 'add', 'bulk-staged');
+if (testClickedReview) {
+    for (const file of ['tsconfig.base.json', '.agents/skills/fixture/01-first.md', 'libs/shared/review.ts', 'libs/shared/zz-last.txt']) {
+        const name = path.join(roots[1], file);
+        fs.mkdirSync(path.dirname(name), {recursive: true});
+        fs.writeFileSync(name, 'fixture change\n');
+    }
+}
 fs.writeFileSync(path.join(root, 'roots.json'), JSON.stringify(roots));
 const workspace = path.join(root, 'native-worktree.code-workspace');
 fs.writeFileSync(workspace, JSON.stringify({ folders: (testSingleRepository ? [roots[1]] : roots.slice(0, -1)).map(p => ({ path: p })), settings: {
+    ...(testNameSort ? {'scm.defaultViewSortKey': 'name'} : {}),
     'scm.alwaysShowRepositories': !testSingleRepository, 'scm.repositories.selectionMode': 'multiple',
     'git.openRepositoryInParentFolders': 'never', 'git.detectWorktrees': false,
     'git.autoRepositoryDetection': false, 'workbench.startupEditor': 'none',
@@ -237,7 +251,175 @@ try {
         }
         await until(() => request('state'), state => state.focused, 'native window focus');
     }
-    if (process.argv.includes('--link-idle-clear')) {
+    if (testClickedReview) {
+        await request('open', {repo: 1});
+        await request('settle-worktree');
+        if (testStatusSort) {
+            // A root-level untracked file sorts after every modified file, regardless of its name.
+            fs.writeFileSync(path.join(roots[1], '00-untracked.txt'), 'new\n');
+            await request('refresh', {repo: 1});
+            await request('command', {command: 'workbench.scm.action.setSortKey.status'});
+        }
+        if (testTreeSort) { await request('command', {command: 'workbench.scm.action.setTreeViewMode'}); }
+        if (testToolbarSort) { await request('command', {command: 'workbench.scm.action.setSortKey.name'}); }
+        const clickFile = async (file, directory = '') => {
+            const point = await until(() => evaluate(`(() => {
+                const rows = [...document.querySelectorAll('[role="treeitem"]')];
+                const row = rows.find(r => r.getAttribute('aria-label')?.startsWith(${JSON.stringify(file + ',')}) && r.textContent.includes(${JSON.stringify(directory)}));
+                if (!row) return null;
+                const rect = (row.querySelector('.label-name') ?? row).getBoundingClientRect();
+                return {x: rect.left + 5, y: rect.top + rect.height / 2};
+            })()`), Boolean, 'visible Changes row ' + file);
+            for (const type of ['mousePressed', 'mouseReleased']) {
+                await send('Input.dispatchMouseEvent', {type, ...point, button: 'left', clickCount: 1});
+            }
+        };
+        const relativePath = file => ({'review.ts':'libs/shared/review.ts', 'zz-last.txt':'libs/shared/zz-last.txt', '01-first.md':'.agents/skills/fixture/01-first.md'}[file] ?? file);
+        const isActive = (state, file) => state.activeTabResource === path.join(roots[1], relativePath(file));
+        const active = async file => until(() => request('state'), state => isActive(state, file), 'active tab ' + file);
+        const gesture = async (phase, direction) => {
+            const f = phase === 'down' ? (direction === 'next' ? 13 : 17) : phase === 'ready' ? 20 : (direction === 'next' ? 18 : 19);
+            await key('F' + f, 'F' + f, 111 + f, phase === 'down' ? 14 : phase === 'ready' ? 7 : 6);
+        };
+        const prefix = 'vscode://ethansk.better-git-vscode/';
+        const baseline = git(roots[1], 'diff', '--cached', '--binary');
+        const displayed = (await evaluate(rowsExpression)).filter(r => r.text.includes('repo-1') && r.aria?.includes(',')).map(r => r.aria.split(',')[0]);
+        console.log('SCM_ORDER', JSON.stringify(displayed));
+        const cases = testStatusSort
+            ? [['next', 'd.txt', '00-untracked.txt'], ['previous', '00-untracked.txt', 'd.txt']]
+            : testTreeSort
+            ? [['previous', 'a.txt', 'zz-last.txt'], ['next', 'c.txt', 'd.txt']]
+            : testNameSort || testToolbarSort
+            ? [['next', 'tsconfig.base.json', 'zz-last.txt'], ['next', 'd.txt', 'review.ts'], ['previous', 'a.txt', '01-first.md'], ['next', 'review.ts', 'tsconfig.base.json']]
+            : [['next', 'c.txt', 'd.txt'], ['previous', 'c.txt', 'b.txt'], ['next', 'b.txt', 'c.txt'], ['previous', 'd.txt', 'c.txt'], ['next', 'tsconfig.base.json', '01-first.md']];
+        for (const [direction, start, neighbor] of cases) {
+            await clickFile(start);
+            if (start === cases[0][1] && testToolbarSort) {
+                await active(start);
+                if (process.argv.includes('--focus-editor')) {
+                    await request('command', {command: 'workbench.action.focusActiveEditorGroup'});
+                } else if (process.argv.includes('--hide-scm')) {
+                    await request('command', {command: 'workbench.action.closeSidebar'});
+                }
+            }
+            await gesture('down', direction);
+            await gesture('ready', direction);
+            await until(() => request('badge', {repo: 1, file: relativePath(start)}), r => r.value === '👀', 'held start ' + start);
+            // One reverse detent can first land at the start of the current one-hunk diff.
+            for (let i = 0; i < 3; i++) {
+                await request('uri', {uri: prefix + 'mouse-stage-preview/' + direction + '?source=corsair&wheelAtMs=' + Date.now()});
+                const state = await request('state');
+                if (isActive(state, neighbor)) { break; }
+                assert.ok(isActive(state, start), 'wheel left the clicked row in the wrong direction: ' + JSON.stringify(state.tabs));
+            }
+            await active(neighbor);
+            await gesture('up', direction);
+            const expected = ['staged.txt', relativePath(start)].sort().join('\n');
+            await until(() => git(roots[1], 'diff', '--cached', '--name-only').trim(), names => names === expected, 'release stages only ' + relativePath(start));
+            await request('stage-settled');
+            await request('command', {command: 'better-git-vscode.undo-last-stage-and-advance'});
+            assert.equal(git(roots[1], 'diff', '--cached', '--binary'), baseline);
+            if (process.argv.includes('--hide-scm')) { await request('command', {command: 'workbench.view.scm'}); }
+            console.log('SELECTED_START', direction, start, neighbor);
+        }
+        if (testToolbarSort) {
+            // The entered Agentic Mouse VS Code page uses the legacy whole-file begin chord.
+            await clickFile('tsconfig.base.json');
+            await active('tsconfig.base.json');
+            await key('F13', 'F13', 124, 6);
+            await gesture('ready', 'next');
+            await until(() => request('badge', {repo: 1, file:'tsconfig.base.json'}), r => r.value === '💥💥', 'legacy file hold starts on clicked row');
+            await request('uri', {uri: prefix + 'mouse-stage-selection/down?source=corsair&wheelAtMs=' + Date.now()});
+            await active('zz-last.txt');
+            await gesture('up', 'next');
+            await request('stage-settled');
+            await request('command', {command:'better-git-vscode.undo-last-stage-and-advance'});
+            assert.equal(git(roots[1], 'diff', '--cached', '--binary'), baseline);
+        }
+        // Switching from eyes to file selection keeps the same anchor and native row order.
+        for (const [direction, start, neighbor] of [cases.find(c => c[0] === 'next'), cases.find(c => c[0] === 'previous')]) {
+            await clickFile(start);
+            await active(start);
+            await gesture('down', direction);
+            await gesture('ready', direction);
+            await until(() => request('badge', {repo: 1, file: relativePath(start)}), r => r.value === '👀', 'file-mode anchor ' + start);
+            await request('uri', {uri: prefix + 'mouse-stage-preview-mode/off?source=corsair'});
+            const step = direction === 'next' ? 'down' : 'up';
+            await request('uri', {uri: prefix + 'mouse-stage-selection/' + step + '?source=corsair&wheelAtMs=' + Date.now()});
+            await active(neighbor);
+            await gesture('up', direction);
+            const expected = ['staged.txt', relativePath(start), relativePath(neighbor)].sort().join('\n');
+            await until(() => git(roots[1], 'diff', '--cached', '--name-only').trim(), names => names === expected, 'release stages exactly the two marked files');
+            await request('stage-settled');
+            await request('command', {command: 'better-git-vscode.undo-last-stage-and-advance'});
+            assert.equal(git(roots[1], 'diff', '--cached', '--binary'), baseline);
+        }
+        // Karabiner delivers a tap as button-down, F14 short release and F15 clear.
+        for (const [direction, start, neighbor] of [cases.find(c => c[0] === 'next'), cases.find(c => c[0] === 'previous')]) {
+            await clickFile(start);
+            await active(start);
+            for (let i = 0; i < 3; i++) {
+                await gesture('down', direction);
+                await key('F14', 'F14', 125, 6);
+                await key('F15', 'F15', 126, 7);
+                await request('settle-navigation');
+                const state = await request('state');
+                if (isActive(state, neighbor)) { break; }
+                assert.ok(isActive(state, start), 'tap from ' + start + ' expected ' + neighbor + ', got ' + JSON.stringify(state.tabs) + '; ' + JSON.stringify(state.mouseTrace.slice(-6)));
+            }
+            await active(neighbor);
+            assert.equal(git(roots[1], 'diff', '--cached', '--binary'), baseline);
+        }
+        for (const direction of ['next', 'previous']) {
+            await clickFile('c.txt');
+            await active('c.txt');
+            await gesture('down', direction);
+            await gesture('ready', direction);
+            await until(() => request('badge', {repo: 1, file: 'c.txt'}), r => r.value === '👀', 'held clicked row before temporary loss of editor');
+            await request('command', {command: 'workbench.action.closeAllEditors'});
+            const state = await request('state');
+            assert.ok(!state.tabs.some(t => t.active), 'fixture closed the review editor');
+            await request('uri', {uri: prefix + 'mouse-stage-preview/' + direction + '?source=corsair&wheelAtMs=' + Date.now()});
+            const after = await request('state');
+            assert.ok(!after.tabs.some(t => t.active), 'a held ' + direction + ' wheel picked an unrelated row: ' + JSON.stringify(after.tabs));
+            await gesture('up', direction);
+            await request('stage-settled');
+            assert.equal(git(roots[1], 'diff', '--cached', '--binary'), baseline);
+            console.log('HELD_WITHOUT_EDITOR', direction);
+        }
+        if (testToolbarSort) {
+            // Compare tied basenames against the renderer's real order, including their full paths.
+            for (const directory of ['src', 'test']) {
+                fs.mkdirSync(path.join(roots[1], directory), {recursive: true});
+                fs.writeFileSync(path.join(roots[1], directory, 'index.ts'), '// review\n');
+            }
+            await request('refresh', {repo: 1});
+            const twins = await until(() => evaluate(rowsExpression), rows => rows.filter(r => r.aria?.startsWith('index.ts,')).length === 2, 'both index.ts rows');
+            const entries = twins.filter(r => r.aria?.startsWith('index.ts,')).map(r => r.text.includes('src') ? 'src' : 'test');
+            assert.notEqual(entries[0], entries[1], 'native list distinguishes the two index.ts rows: ' + JSON.stringify(twins.filter(r => r.aria?.startsWith('index.ts,'))));
+            await clickFile('index.ts', entries[0]);
+            await active(entries[0] + '/index.ts');
+            await gesture('down', 'next');
+            await gesture('ready', 'next');
+            await until(() => request('badge', {repo:1,file:entries[0] + '/index.ts'}), r => r.value === '👀', 'first index.ts armed');
+            await request('uri', {uri:prefix + 'mouse-stage-preview-mode/off?source=corsair'});
+            await request('uri', {uri:prefix + 'mouse-stage-selection/down?source=corsair&wheelAtMs=' + Date.now()});
+            await active(entries[1] + '/index.ts');
+            await gesture('up', 'next');
+            await request('stage-settled');
+            await request('command', {command:'better-git-vscode.undo-last-stage-and-advance'});
+            assert.equal(git(roots[1], 'diff', '--cached', '--binary'), baseline);
+        }
+        if (!testTreeSort) {
+            const expectedOrder = (await evaluate(rowsExpression)).filter(r => r.aria?.includes(',') && r.text.includes('repo-1')).map(r => r.aria.split(',')[0]);
+            for (const direction of ['next', 'previous']) {
+                await request('command', {command:'workbench.action.closeAllEditors'});
+                await request('command', {command:'better-git-vscode.' + direction + '-scm-change'});
+                await active(direction === 'next' ? expectedOrder[0] : expectedOrder.at(-1));
+            }
+        }
+        console.log('BETTER_GIT_CLICKED_START_VERIFIED');
+    } else if (process.argv.includes('--link-idle-clear')) {
         const repo = roots.length - 1;
         const baseline = git(roots[repo], 'status', '--porcelain=v1');
         await request('config', {settings:{worktreeLinkNotifications:true}});

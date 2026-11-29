@@ -24,7 +24,7 @@ import { WorktreeUsage } from "./gitWorktreeUsage";
 import { DeferredWorktreePresentation, WORKTREE_PRESENTATION_MAX_AGE_MS, WORKTREE_TREE_SETTLE_MS } from "./gitWorktreePresentation";
 import { repositoriesInScmRegistrationOrder } from "./gitScmDiscoveryOrder";
 import { CommitMessageGenerator } from "./codexCommitMessage";
-import { GitStatus } from "./gitStatus";
+import { GitStatus, gitStatusText } from "./gitStatus";
 import { StageTransactionStore, StageUndoView, StoredStageTransaction } from "./stageTransactionStore";
 import { StageTransactionObserver } from "./stageTransactionObserver";
 import { stageWithDeferredReceipt } from "./stageTransactionExecution";
@@ -194,11 +194,20 @@ let requestCurrentHunkOverviewMarkerRefresh: () => void = () => undefined;
 type PointerReviewSource = "corsair" | "razer" | "wand";
 // "keyboard" is Ethan's keyboard eyes mode (keyboard review, see keyboardReviewSession.ts). It shares these
 // review-hold maps, selection, release transaction and Undo, but public mouse commands and URIs never accept it.
+type ScmReviewOrder = "path" | "name" | "tree" | "status";
+// Share the last view reported by a native shortcut with later review inputs in this window. — GPT-6.2 Astra
+let lastNativeScmOrder: ScmReviewOrder | undefined;
+let gitStatusTranslations: Record<string, string> = {};
+
+// Snapshot the native Source Control view for one serialized gesture, including its release. — GPT-6.2 Astra
+let navigationScmOrder: ScmReviewOrder | undefined;
+
 type MouseReviewSource = PointerReviewSource | "keyboard";
 // `stageReadyRequested` is set synchronously when F20 arrives, before its queued Git/editor work. The adjacent
 // F16 chord uses this input-order fact to distinguish a quick Undo chord from a ready-hold cancel even if
 // navigation is busy. See mouseHoldChord.ts for the shared decision rule.
 type MouseHoldRequest = MouseHoldChordState & {
+    scmOrder?: ScmReviewOrder;
     releaseQueued?: boolean;
     excludePreviewOnRelease?: boolean;
     eyesWheel?: { at: number; direction: "next" | "previous"; stepped: boolean };
@@ -849,6 +858,7 @@ interface BetterGitExtensionApi {
     getRememberedReviewPosition?(uri: vscode.Uri): ReviewFilePosition | undefined;
     whenWorktreePresentationSettled?(): Promise<void>;
     whenKeyboardGestureSettled?(): Promise<void>;
+    whenReviewNavigationSettled?(): Promise<void>;
 }
 
 // The only automatic behavior still available is a double opt-in, one-shot collapse-all. The master
@@ -972,7 +982,27 @@ const findWorktreeRootUri = (targets: readonly unknown[]): vscode.Uri | undefine
     return undefined;
 };
 
+// Git translates its status tooltips through the installed VS Code language pack. Use its
+// contributed Git bundle so Sort by Status compares the same labels the native view displays. — GPT-6.2 Astra
+function loadGitStatusTranslations(): void {
+    const language = vscode.env.language.toLowerCase();
+    if (language === "en" || language.startsWith("en-")) { return; }
+    for (const extension of vscode.extensions.all) {
+        const pack = extension.packageJSON.contributes?.localizations?.find(
+            (item: { languageId: string }) => item.languageId.toLowerCase() === language);
+        const git = pack?.translations?.find((item: { id: string }) => item.id === "vscode.git");
+        if (git && extension.extensionUri.scheme === "file") {
+            try {
+                const bundle = JSON.parse(fs.readFileSync(path.join(extension.extensionPath, git.path), "utf8"));
+                gitStatusTranslations = bundle.contents?.bundle ?? {};
+            } catch { /* The built-in English labels are the fallback if the language pack is unavailable. */ }
+            return;
+        }
+    }
+}
+
 export function activate(context: vscode.ExtensionContext): BetterGitExtensionApi {
+    loadGitStatusTranslations();
     // Startup regression (2026-11-03): a mouse command can activate Better Git before vscode.git.
     // Reading Extension.exports then throws even with optional chaining and aborts this activation.
     // package.json declares vscode.git as an extensionDependency so VS Code starts Git before any of
@@ -1083,7 +1113,10 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             lastNavDirection = direction;
             const navigateOnButtonDown = vscode.workspace.getConfiguration("better-git-vscode")
                 .get<boolean>("experimentalMouseHoldNavigateOnButtonDown", false);
-            const begun = navigateWithMouseOrigin(direction, source, true, navigateOnButtonDown);
+            const order = "scmOrder" in args ? args.scmOrder : undefined;
+            const scmOrder = order === "name" || order === "tree" || order === "path" || order === "status" ? order : undefined;
+            if (scmOrder) { lastNativeScmOrder = scmOrder; }
+            const begun = navigateWithMouseOrigin(direction, source, true, navigateOnButtonDown, scmOrder);
             // Ethan: every fresh Agentic Mouse hold starts in eyes review, never the previous hold's
             // explosion mode. Carry that intent on the SAME button-down command: a separate mode URI
             // can overtake the synthetic key before a hold exists. Like keyboard review below, install
@@ -2254,10 +2287,15 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 const count = selectionUris(nextSelection).length;
                 mouseDebug(`${mouseSourceLabel(source)} stage preview marked ${count} ${count === 1 ? "file" : "files"}; ${plan.target ? `previewing ${path.basename(plan.target.uri.fsPath)}` : "end of this worktree"}. Release will stage.`);
             };
+            // An armed hold already has a starting row. Losing the editor must never turn its
+            // wheel into a new unanchored review at the first or last row of Changes. — GPT-6.2 Astra
+            const missingHeldFile = async () => {
+                throw new NavigationSuperseded(`held ${direction} wheel: the review file is unavailable`);
+            };
             ownedMouseStagePreview = undefined;
             await (direction === "next"
-                ? goToNextDiffOnce(check, previewAtFileBoundary, fastWheel)
-                : goToPreviousDiffOnce(check, previewAtFileBoundary, fastWheel));
+                ? goToNextDiffOnce(check, previewAtFileBoundary, fastWheel, missingHeldFile)
+                : goToPreviousDiffOnce(check, previewAtFileBoundary, fastWheel, missingHeldFile));
             requestCurrentHunkOverviewMarkerRefresh();
             if (activeStageSelection(source, request) === selection) {
                 const count = selectionUris(selection).length;
@@ -2791,16 +2829,13 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             if (current()) { documentWarmup.request(tasks, current); }
         }], current);
     };
+    // Both editor changes and decoration updates can arrive after button-down but before F20.
+    // The physical request owns the initial Eyes/file choice from button-down. — GPT-6.2 Astra
+    const hasLiveReviewHold = () => !!latestMouseHoldRequest?.active || !!liveKeyboardReview(keyboardReviewHolds());
     const applyReviewDecorationUri = (next: vscode.Uri | undefined, staged = false) => {
         const prev = currentReviewUri;
         const nextTab = vscode.window.tabGroups.activeTabGroup.activeTab;
-        // A Git preview can transiently resolve to the old file or no file while its replacement tab renders.
-        // Decoration refreshes and manual editor changes cannot cancel a live physical hold.
-        // A keyboard review is protected from Begin, before its queued selection exists.
-        const liveStageSelection = [...stageHoldSelections.values()].some(selection =>
-            selection.request?.active && selection.request === latestMouseHoldRequest)
-            || liveKeyboardReview(keyboardReviewHolds()) !== undefined;
-        if ((currentReviewTab !== nextTab || prev?.toString() !== next?.toString()) && !liveStageSelection) {
+        if ((currentReviewTab !== nextTab || prev?.toString() !== next?.toString()) && !hasLiveReviewHold()) {
             clearStageHoldFeedback();
         }
         currentReviewUri = next;
@@ -2915,6 +2950,8 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     // the next stage. We react live (rather than only reading at update time) so the bar disappears the moment
     // Ethan unchecks the setting — less surprising than it lingering until the next stage.
     let configListener = vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration("scm.defaultViewSortKey") || e.affectsConfiguration("scm.defaultViewMode")
+            || e.affectsConfiguration("better-git-vscode.treeView")) { lastNativeScmOrder = undefined; }
         if (e.affectsConfiguration("better-git-vscode.showStageAndAdvanceInStatusBar")) {
             if (showStageAndAdvanceStatusBarEnabled()) {
                 stageAndAdvanceStatusBarItem.show();
@@ -3036,10 +3073,9 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         vscode.window.onDidChangeActiveTextEditor(() => {
             rememberReviewViewport(visibleEditorForActiveTab());
             trackUnstagedReviewPosition();
-            // Moving the batch-selection endpoint intentionally opens a different preview editor. Keep the
-            // orange range alive for both preview and manual transitions until the gesture ends.
-            if (![...stageHoldSelections.values()].some(selection => selection.request?.active)
-                && !liveKeyboardReview(keyboardReviewHolds())) {
+            // A clicked SCM preview can finish opening between button-down and the hold threshold.
+            // Eyes mode already belongs to the physical hold, even before its file set exists.
+            if (!hasLiveReviewHold()) {
                 clearStageHoldFeedback();
             }
             void refreshReviewDecoration();
@@ -3051,8 +3087,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             trackedPositionUri = undefined; restoredPositionTab = undefined; reviewFilePositions.clear();
         }),
         vscode.window.onDidChangeActiveNotebookEditor(() => {
-            if (![...stageHoldSelections.values()].some(selection => selection.request?.active)
-                && !liveKeyboardReview(keyboardReviewHolds())) {
+            if (!hasLiveReviewHold()) {
                 clearStageHoldFeedback();
             }
             void refreshReviewDecoration();
@@ -3109,7 +3144,8 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             ? { sampleKeyboardReviewKeys: observeKeyboardState, sampleReviewUri: reviewUriHandler.handleUri,
                 getRememberedReviewPosition: (uri: vscode.Uri) => reviewFilePositions.get(uri.toString()),
                 whenWorktreePresentationSettled: () => worktreeLinkQueue,
-                whenKeyboardGestureSettled: () => keyboardGestureWork } : {}),
+                whenKeyboardGestureSettled: () => keyboardGestureWork,
+                whenReviewNavigationSettled: () => changeNavigationTail } : {}),
     };
 }
 
@@ -3446,8 +3482,8 @@ const orderFilesForTreeView = (a: any, b: any) => {
     // 4) if only one have any more folders: order that first
     // 5) if both have more folders, and folders are same: compare next folder and go to step 2
 
-    const filenameA = a.path.toLowerCase().split("/");
-    const filenameB = b.path.toLowerCase().split("/");
+    const filenameA = a.path.split("/");
+    const filenameB = b.path.split("/");
 
     for (let i = 0; i < Math.max(filenameA.length, filenameB.length); i++) {
         const partA = filenameA[i];
@@ -3463,15 +3499,9 @@ const orderFilesForTreeView = (a: any, b: any) => {
             return compareFileNames(partA, partB);
         }
 
-        // Differing DIRECTORY segments -> naive lexicographic compare (matches VS Code).
+        // The native tree compares sibling folder names with the same numeric collator as files.
         if (i < filenameA.length - 1 && i < filenameB.length - 1) {
-            if (partA < partB) {
-                return -1;
-            }
-            if (partB < partA) {
-                return 1;
-            }
-            return 0;
+            return compareFileNames(partA, partB);
         }
 
         if (i === filenameA.length - 1) {
@@ -3847,17 +3877,14 @@ const restoreStageUndoView = async (view: StageUndoView, settleViewport = true):
 // empty original (same as clicking its row), so untracked files navigate like any other entry.
 // BUG FIX: the old code filtered untracked out everywhere (status !== 7), so a brand-new file was never
 // navigated to or advanced to by stage-and-next — it "wasn't even considered". New files are first-class now.
-const getUnstagedUris = (repo: any, isTreeView: boolean): vscode.Uri[] => {
-    const working: any[] = repo.state.workingTreeChanges ?? [];
-    const untracked: any[] = repo.state.untrackedChanges ?? [];
-    const byPath = new Map<string, vscode.Uri>();
-    for (const change of [...working, ...untracked]) {
-        if (change.status === 8) {
-            continue; // skip IGNORED files (Status.IGNORED) — they're not real changes to review
+const getUnstagedChanges = (repo: any, compare: (a: FileChange, b: FileChange) => number): FileChange[] => {
+    const byPath = new Map<string, FileChange>();
+    for (const change of [...(repo.state.workingTreeChanges ?? []), ...(repo.state.untrackedChanges ?? [])]) {
+        if (change.status !== GitStatus.IGNORED) {
+            byPath.set(change.uri.path.toLowerCase(), { uri: change.uri, staged: false, status: change.status });
         }
-        byPath.set(change.uri.path.toLowerCase(), change.uri); // dedupe: a file can appear in both groups
     }
-    return [...byPath.values()].sort(isTreeView ? orderFilesForTreeView : orderFilesForListView);
+    return [...byPath.values()].sort(compare);
 };
 
 const getFileChanges = async (preferredUri?: vscode.Uri): Promise<FileChange[]> => {
@@ -3890,6 +3917,16 @@ const getFileChanges = async (preferredUri?: vscode.Uri): Promise<FileChange[]> 
     return repositoryFileChanges(activeRepo);
 };
 
+const effectiveScmReviewOrder = (): ScmReviewOrder => {
+    const observed = navigationScmOrder ?? lastNativeScmOrder;
+    if (observed) { return observed; }
+    const scm = vscode.workspace.getConfiguration("scm");
+    if (vscode.workspace.getConfiguration("better-git-vscode").get<boolean>("treeView")
+        || scm.get("defaultViewMode") === "tree") { return "tree"; }
+    const order = scm.get<string>("defaultViewSortKey");
+    return order === "name" || order === "status" ? order : "path";
+};
+
 // EXTRACTED from getFileChanges (2026-11-19) with its body unchanged: the ordered {merge, staged, unstaged}
 // list of ONE already-resolved repository, read from the Git extension's in-memory state. It is synchronous
 // on purpose: no Git process and no await, so a held review can re-read the live list on every step without
@@ -3897,35 +3934,42 @@ const getFileChanges = async (preferredUri?: vscode.Uri): Promise<FileChange[]> 
 // repository. `includeStaged: false` is the only addition: that held-review read discards staged entries,
 // so it must not pay for sorting a large Staged group on every ratchet. — Claude Fable 5.2
 const repositoryFileChanges = (activeRepo: any, includeStaged = true): FileChange[] => {
-    const isTreeView = vscode.workspace.getConfiguration("better-git-vscode").get("treeView");
+    // Ethan: start from any clicked row. Names and full paths can put adjacent files at
+    // opposite ends of Changes. Toolbar choices are delivered by VS Code on the mouse binding. — GPT-6.2 Astra
+    const order = effectiveScmReviewOrder();
+    const compareUris = order === "tree" ? orderFilesForTreeView : order === "name"
+        ? (a: vscode.Uri, b: vscode.Uri) => compareFileNames(path.basename(a.path), path.basename(b.path))
+        : orderFilesForListView;
+
+    const statusLabel = (file: FileChange): string => {
+        const english = file.status === undefined ? "" : gitStatusText[file.status] ?? "";
+        return gitStatusTranslations[english] ?? english;
+    };
+    const compare = (a: FileChange, b: FileChange): number => {
+        if (order === "status") {
+            const left = statusLabel(a), right = statusLabel(b);
+            if (left !== right) { return left < right ? -1 : 1; }
+        }
+        return compareUris(a.uri, b.uri);
+    };
 
     // Keep the git status alongside the uri for staged entries: openChangeEntry needs it to choose which
     // diff sides exist (a newly-staged INDEX_ADDED file has no HEAD blob; a staged INDEX_DELETED file has no
     // index blob). We sort on the URI just like before, but carry {uri,status} through the sort so the
     // status isn't lost. (Sorting plain uris and re-deriving status later would be fragile across dup paths.)
     const indexChanges: FileChange[] = !includeStaged ? [] : activeRepo.state.indexChanges
-        .filter((file: any) => file.status !== 7)
-        .map((file: any) => ({ uri: file.uri as vscode.Uri, status: file.status as number, originalUri: file.originalUri as vscode.Uri | undefined }))
-        .sort((a: any, b: any) => (isTreeView ? orderFilesForTreeView : orderFilesForListView)(a.uri, b.uri))
-        .map((entry: any) => ({ uri: entry.uri, staged: true, status: entry.status, originalUri: entry.originalUri }));
-
-    // Unstaged group = tracked working-tree changes PLUS untracked (new) files (see getUnstagedUris), tagged
-    // unstaged. Untracked files used to be filtered out here, so they were skipped by navigation entirely.
-    const unstagedResources: any[] = [...(activeRepo.state.workingTreeChanges ?? []), ...(activeRepo.state.untrackedChanges ?? [])];
-    const unstagedStatuses = new Map<string, number>(unstagedResources.map(resource => [resource.uri.toString(), resource.status]));
-    const workingTreeChanges: FileChange[] = getUnstagedUris(activeRepo, !!isTreeView).map((uri) => ({
-        uri, staged: false,
-        status: unstagedStatuses.get(uri.toString()),
-    }));
+        .filter((file: any) => file.status !== GitStatus.UNTRACKED)
+        .map((file: any) => ({ uri: file.uri, staged: true, status: file.status, originalUri: file.originalUri }))
+        .sort(compare);
+    const workingTreeChanges = getUnstagedChanges(activeRepo, compare);
 
     // Merge-conflict files (state.mergeChanges) — "both modified", "added by us/them", etc. VS Code lists
     // these in a "Merge Changes" group ABOVE staged/unstaged. Included so conflicts are navigable too; they're
     // opened via git.openChange (the staged:false path), which brings up the conflict / 3-way merge editor.
     // Empty array when there's no merge in progress, so this is a no-op in the normal case.
     const mergeChanges: FileChange[] = (activeRepo.state.mergeChanges ?? [])
-        .map((file: any) => ({ uri: file.uri as vscode.Uri, status: file.status as number }))
-        .sort((a: { uri: vscode.Uri }, b: { uri: vscode.Uri }) => (isTreeView ? orderFilesForTreeView : orderFilesForListView)(a.uri, b.uri))
-        .map((entry: { uri: vscode.Uri; status: number }) => ({ ...entry, staged: false }));
+        .map((file: any) => ({ uri: file.uri, status: file.status, staged: false }))
+        .sort(compare);
 
     // BUG FIX: a file that is partially staged (or staged and then edited again) appears in BOTH
     // indexChanges and workingTreeChanges with the SAME on-disk path — so it shows twice here, just as it
@@ -5991,6 +6035,7 @@ const serializeChangeNavigation = (
     worktreeUsage?.reviewInput("review-navigation", currentReviewFileUri()?.fsPath);
     observeNavigationTab();
     queuedNavigationOperations++;
+    const scmOrder = latestMouseHoldRequest?.scmOrder;
     const generation = changeNavigationGeneration;
     const worktreeGeneration = reviewWorktreeGeneration;
     const check = () => {
@@ -6000,6 +6045,7 @@ const serializeChangeNavigation = (
         }
     };
     const execute = async () => {
+        navigationScmOrder = scmOrder;
         if (label) { debugLog("stage-flow", `${label} dequeued; wait=${Math.round(performance.now() - queuedAt)}ms, focused=${vscode.window.state.focused}`); }
         try {
             // An already-released, captured stage is a Git transaction. UI movement may
@@ -6013,6 +6059,7 @@ const serializeChangeNavigation = (
             debugLog("stage-flow", `${label ?? "navigation"} cancelled: ${error.message}`);
         } finally {
             if (label) { debugLog("stage-flow", `${label} settled; elapsed=${Math.round(performance.now() - queuedAt)}ms`); }
+            navigationScmOrder = undefined;
             queuedNavigationOperations--;
             navigationSettledAtMs = Date.now();
         }
@@ -6128,6 +6175,7 @@ const navigateWithMouseOrigin = (
     source: unknown,
     held = false,
     navigateOnButtonDown = true,
+    scmOrder?: ScmReviewOrder,
 ): Promise<void> => {
     const requestedAt = performance.now();
     observeNavigationTab();
@@ -6135,7 +6183,7 @@ const navigateWithMouseOrigin = (
     // keyboard review only ever pass mouse sources or undefined here).
     if (source !== "keyboard" && retireKeyboardReviewRequest("other navigation began")) { clearStageHoldFeedbackRequest("keyboard"); }
     const holdRequest: MouseHoldRequest | undefined = held && isReviewHoldSource(source)
-        ? { active: true, navigateOnButtonDown }
+        ? { active: true, navigateOnButtonDown, scmOrder }
         : undefined;
     latestMouseHoldRequest = holdRequest;
     if (isReviewHoldSource(source)) {
@@ -6189,6 +6237,7 @@ const navigateWithMouseOrigin = (
                     mouseNavigationOrigins.set(source, {
                         change, direction, requestedAt, held, holdRequest, view, navigateOnButtonDown,
                     });
+                    if (held) { debugLog("nav", `Held ${direction} starts at ${change.uri.fsPath} (SCM order: ${effectiveScmReviewOrder()}, ${scmOrder ? "shortcut" : "remembered or configured"}).`); }
                 }
             }
         } else {
@@ -6285,7 +6334,8 @@ const stageReviewHoldOrigin = (
 const goToNextDiffOnce = async (
     check: NavigationCheckpoint,
     onFileBoundary: (check: NavigationCheckpoint) => Promise<void> = check => openNextFile(check, true),
-    fastWheel = false
+    fastWheel = false,
+    onMissingFile: (check: NavigationCheckpoint) => Promise<void> = openFirstFile
 ) => {
     var activeEditor = vscode.window.activeTextEditor;
     // BUG 13 (v1.2.9): tab-first "is anything under review?" check via activeNavFilePath — avoids the clipboard
@@ -6294,7 +6344,7 @@ const goToNextDiffOnce = async (
     const activePath = await activeNavFilePath();
     check();
     if (!activePath) {
-        await openFirstFile(check);
+        await onMissingFile(check);
         return;
     }
 
@@ -6391,14 +6441,15 @@ const goToNextDiffOnce = async (
 const goToPreviousDiffOnce = async (
     check: NavigationCheckpoint,
     onFileBoundary: (check: NavigationCheckpoint) => Promise<void> = openPreviousFile,
-    fastWheel = false
+    fastWheel = false,
+    onMissingFile: (check: NavigationCheckpoint) => Promise<void> = openLastFile
 ) => {
     var activeEditor = vscode.window.activeTextEditor;
     // BUG 13 (v1.2.9): tab-first "is anything under review?" check via activeNavFilePath (see goToNextDiff).
     const activePath = await activeNavFilePath();
     check();
     if (!activePath) {
-        await openLastFile(check);
+        await onMissingFile(check);
         return;
     }
 

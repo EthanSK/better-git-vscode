@@ -33,10 +33,14 @@ suite('Extension Test Suite', () => {
 				const normalized = (binding: string) => binding.toLowerCase().split('+').sort().join('+');
 				const matches = manifest.contributes.keybindings.filter((item: { key: string; mac?: string }) =>
 					normalized(item.mac ?? item.key) === normalized(`${modifiers}+${key}`));
-				assert.strictEqual(matches.length, 1, 'initial eyes bindings must not shadow existing navigation or hold keys');
-				const binding = matches[0];
-				assert.strictEqual(binding?.command, 'better-git-vscode.begin-mouse-navigation-hold');
-				assert.deepStrictEqual(binding?.args, { source, direction, initialMode: 'changes' });
+				assert.deepStrictEqual(matches.map((item: any) => item.args.scmOrder), [undefined, 'path', 'name', 'status', 'tree']);
+				for (const binding of matches) {
+					assert.strictEqual(binding.command, 'better-git-vscode.begin-mouse-navigation-hold');
+					const { scmOrder, ...gesture } = binding.args;
+					assert.deepStrictEqual(gesture, { source, direction, initialMode: 'changes' });
+					assert.strictEqual(binding.when, scmOrder === undefined ? undefined : scmOrder === 'tree'
+						? 'scmViewMode == tree' : 'scmViewMode == list && scmViewSortKey == ' + scmOrder);
+				}
 			}
 		}
 	});

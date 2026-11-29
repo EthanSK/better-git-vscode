@@ -2,7 +2,7 @@
   "name": "better-git-vscode",
   "displayName": "Better Git VS Code",
   "description": "Fast, keyboard-driven Git change review in VS Code.",
-  "version": "1.2.191",
+  "version": "1.3.0",
   "icon": "src/icon.png",
   "engines": {
     "vscode": "^1.83.0"
@@ -816,6 +816,54 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+shift+f13",
+        "mac": "ctrl+cmd+shift+f13",
+        "args": {
+          "source": "corsair",
+          "direction": "next",
+          "initialMode": "changes",
+          "scmOrder": "path"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == path"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+shift+f13",
+        "mac": "ctrl+cmd+shift+f13",
+        "args": {
+          "source": "corsair",
+          "direction": "next",
+          "initialMode": "changes",
+          "scmOrder": "name"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == name"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+shift+f13",
+        "mac": "ctrl+cmd+shift+f13",
+        "args": {
+          "source": "corsair",
+          "direction": "next",
+          "initialMode": "changes",
+          "scmOrder": "status"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == status"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+shift+f13",
+        "mac": "ctrl+cmd+shift+f13",
+        "args": {
+          "source": "corsair",
+          "direction": "next",
+          "initialMode": "changes",
+          "scmOrder": "tree"
+        },
+        "when": "scmViewMode == tree"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
         "key": "ctrl+cmd+shift+f17",
         "mac": "ctrl+cmd+shift+f17",
         "args": {
@@ -823,6 +871,54 @@
           "direction": "previous",
           "initialMode": "changes"
         }
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+shift+f17",
+        "mac": "ctrl+cmd+shift+f17",
+        "args": {
+          "source": "corsair",
+          "direction": "previous",
+          "initialMode": "changes",
+          "scmOrder": "path"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == path"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+shift+f17",
+        "mac": "ctrl+cmd+shift+f17",
+        "args": {
+          "source": "corsair",
+          "direction": "previous",
+          "initialMode": "changes",
+          "scmOrder": "name"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == name"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+shift+f17",
+        "mac": "ctrl+cmd+shift+f17",
+        "args": {
+          "source": "corsair",
+          "direction": "previous",
+          "initialMode": "changes",
+          "scmOrder": "status"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == status"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+shift+f17",
+        "mac": "ctrl+cmd+shift+f17",
+        "args": {
+          "source": "corsair",
+          "direction": "previous",
+          "initialMode": "changes",
+          "scmOrder": "tree"
+        },
+        "when": "scmViewMode == tree"
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
@@ -836,6 +932,54 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "alt+cmd+shift+f13",
+        "mac": "alt+cmd+shift+f13",
+        "args": {
+          "source": "razer",
+          "direction": "next",
+          "initialMode": "changes",
+          "scmOrder": "path"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == path"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "alt+cmd+shift+f13",
+        "mac": "alt+cmd+shift+f13",
+        "args": {
+          "source": "razer",
+          "direction": "next",
+          "initialMode": "changes",
+          "scmOrder": "name"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == name"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "alt+cmd+shift+f13",
+        "mac": "alt+cmd+shift+f13",
+        "args": {
+          "source": "razer",
+          "direction": "next",
+          "initialMode": "changes",
+          "scmOrder": "status"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == status"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "alt+cmd+shift+f13",
+        "mac": "alt+cmd+shift+f13",
+        "args": {
+          "source": "razer",
+          "direction": "next",
+          "initialMode": "changes",
+          "scmOrder": "tree"
+        },
+        "when": "scmViewMode == tree"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
         "key": "alt+cmd+shift+f17",
         "mac": "alt+cmd+shift+f17",
         "args": {
@@ -843,6 +987,54 @@
           "direction": "previous",
           "initialMode": "changes"
         }
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "alt+cmd+shift+f17",
+        "mac": "alt+cmd+shift+f17",
+        "args": {
+          "source": "razer",
+          "direction": "previous",
+          "initialMode": "changes",
+          "scmOrder": "path"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == path"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "alt+cmd+shift+f17",
+        "mac": "alt+cmd+shift+f17",
+        "args": {
+          "source": "razer",
+          "direction": "previous",
+          "initialMode": "changes",
+          "scmOrder": "name"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == name"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "alt+cmd+shift+f17",
+        "mac": "alt+cmd+shift+f17",
+        "args": {
+          "source": "razer",
+          "direction": "previous",
+          "initialMode": "changes",
+          "scmOrder": "status"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == status"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "alt+cmd+shift+f17",
+        "mac": "alt+cmd+shift+f17",
+        "args": {
+          "source": "razer",
+          "direction": "previous",
+          "initialMode": "changes",
+          "scmOrder": "tree"
+        },
+        "when": "scmViewMode == tree"
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
@@ -855,12 +1047,100 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+f13",
+        "mac": "ctrl+cmd+f13",
+        "args": {
+          "source": "corsair",
+          "direction": "next",
+          "scmOrder": "path"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == path"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+f13",
+        "mac": "ctrl+cmd+f13",
+        "args": {
+          "source": "corsair",
+          "direction": "next",
+          "scmOrder": "name"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == name"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+f13",
+        "mac": "ctrl+cmd+f13",
+        "args": {
+          "source": "corsair",
+          "direction": "next",
+          "scmOrder": "status"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == status"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+f13",
+        "mac": "ctrl+cmd+f13",
+        "args": {
+          "source": "corsair",
+          "direction": "next",
+          "scmOrder": "tree"
+        },
+        "when": "scmViewMode == tree"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
         "key": "ctrl+cmd+f17",
         "mac": "ctrl+cmd+f17",
         "args": {
           "source": "corsair",
           "direction": "previous"
         }
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+f17",
+        "mac": "ctrl+cmd+f17",
+        "args": {
+          "source": "corsair",
+          "direction": "previous",
+          "scmOrder": "path"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == path"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+f17",
+        "mac": "ctrl+cmd+f17",
+        "args": {
+          "source": "corsair",
+          "direction": "previous",
+          "scmOrder": "name"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == name"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+f17",
+        "mac": "ctrl+cmd+f17",
+        "args": {
+          "source": "corsair",
+          "direction": "previous",
+          "scmOrder": "status"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == status"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "ctrl+cmd+f17",
+        "mac": "ctrl+cmd+f17",
+        "args": {
+          "source": "corsair",
+          "direction": "previous",
+          "scmOrder": "tree"
+        },
+        "when": "scmViewMode == tree"
       },
       {
         "command": "better-git-vscode.finish-mouse-navigation-hold",
@@ -903,12 +1183,100 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "cmd+shift+f13",
+        "mac": "cmd+shift+f13",
+        "args": {
+          "source": "razer",
+          "direction": "next",
+          "scmOrder": "path"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == path"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "cmd+shift+f13",
+        "mac": "cmd+shift+f13",
+        "args": {
+          "source": "razer",
+          "direction": "next",
+          "scmOrder": "name"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == name"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "cmd+shift+f13",
+        "mac": "cmd+shift+f13",
+        "args": {
+          "source": "razer",
+          "direction": "next",
+          "scmOrder": "status"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == status"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "cmd+shift+f13",
+        "mac": "cmd+shift+f13",
+        "args": {
+          "source": "razer",
+          "direction": "next",
+          "scmOrder": "tree"
+        },
+        "when": "scmViewMode == tree"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
         "key": "cmd+shift+f17",
         "mac": "cmd+shift+f17",
         "args": {
           "source": "razer",
           "direction": "previous"
         }
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "cmd+shift+f17",
+        "mac": "cmd+shift+f17",
+        "args": {
+          "source": "razer",
+          "direction": "previous",
+          "scmOrder": "path"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == path"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "cmd+shift+f17",
+        "mac": "cmd+shift+f17",
+        "args": {
+          "source": "razer",
+          "direction": "previous",
+          "scmOrder": "name"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == name"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "cmd+shift+f17",
+        "mac": "cmd+shift+f17",
+        "args": {
+          "source": "razer",
+          "direction": "previous",
+          "scmOrder": "status"
+        },
+        "when": "scmViewMode == list && scmViewSortKey == status"
+      },
+      {
+        "command": "better-git-vscode.begin-mouse-navigation-hold",
+        "key": "cmd+shift+f17",
+        "mac": "cmd+shift+f17",
+        "args": {
+          "source": "razer",
+          "direction": "previous",
+          "scmOrder": "tree"
+        },
+        "when": "scmViewMode == tree"
       },
       {
         "command": "better-git-vscode.finish-mouse-navigation-hold",

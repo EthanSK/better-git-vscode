@@ -1,5 +1,10 @@
 # Change Log
 
+## 1.3.0
+
+- Agentic Mouse Next and Previous follow the clicked file in the order shown by Source Control, including name, path, status, and folder views.
+- If the review editor closes during a hold, scrolling leaves the remaining files alone. A delayed editor update also preserves Eyes mode, so releasing the button keeps the unfinished file unstaged.
+
 ## 1.2.191
 
 - Switching worktrees clears the previous mouse hold. Next and Stage follow the selected worktree even when its previous editor stays open.

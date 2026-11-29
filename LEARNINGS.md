@@ -1,3 +1,13 @@
+## 2026-11-29 — Start review from the clicked Changes row
+
+The installed 1.2.191 bundle reproduced the reported jump on the Mac Mini with the diff already open. In Name order, `tsconfig.base.json` was row seven of eight. The first held Next wheel step opened row one, `01-first.md`, because Better Git walked the separate path order. The Path control correctly moved to its adjacent row. Ethan’s original VS Code log captured the file and wheel step but omitted the native sort mode.
+
+Use the native SCM view/sort context in the mouse shortcuts. The down event captures that order for the gesture, including release. Other commands use the last observed order in that window or the configured defaults. Test using a real SCM row click, not only a programmatically opened editor. Test the toolbar against a different configured default, duplicate basenames, and both the marked files and the exact index after Undo.
+
+Two independent cases also failed on the previous bundle. A held wheel with no remaining review editor opened the first file. An editor change before hold readiness could erase Eyes mode and stage its unfinished preview. Text, notebook and decoration callbacks now share the same live-hold check. Ordinary navigation with an empty editor still starts at the correct end.
+
+The 1.3.0 package passed 275 non-GUI tests, 23 focused extension-host tests and seven native Source Control scenarios on the Mini. These drove the mouse keybindings and timestamped wheel handler. They did not operate physical mouse hardware.
+
 ## 2026-11-24 — Worktree selection owns mouse review
 
 Two real-Git VS Code tests reproduced wrong-worktree staging in the 1.2.189 package. A hold armed in one worktree survived a link to another. A clean link also kept the previous dirty editor visible, and a fresh hold staged that editor's file. Check both Git indexes as well as the active tab. The live incident log showed the link opened its intended file and the first Razer hold lost focus. It did not record which event selected the other file.

@@ -85,7 +85,11 @@ exports.run = async () => {
  let previous=0, busy=false;
  let watchedTabs=[];
  let tabWatch;
- const state=()=>({ repositories:git.repositories.map(repo=>({root:repo.rootUri.fsPath,selected:repo.ui.selected})), keyboardReviewActive:api.isKeyboardReviewActive?.() ?? false, mouseTrace:api.getMouseDebugTrace(), mergeEditor: Boolean(vscode.window.tabGroups.activeTabGroup.activeTab?.input?.result), focused:vscode.window.state.focused, badge:api.getCurrentReviewUri() ? api.getReviewDecorationBadge(vscode.Uri.parse(api.getCurrentReviewUri())) : undefined, trace:api.getScmTreeCommandTrace(), scmFocusTrace, active:String(vscode.window.activeTextEditor?.document.uri), tabs:vscode.window.tabGroups.activeTabGroup.tabs.map(t=>({label:t.label,active:t.isActive})) });
+ const activeTabResource = () => {
+  const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+  return (input?.modified ?? input?.uri)?.fsPath;
+ };
+ const state=()=>({ activeTabResource:activeTabResource(), repositories:git.repositories.map(repo=>({root:repo.rootUri.fsPath,selected:repo.ui.selected})), keyboardReviewActive:api.isKeyboardReviewActive?.() ?? false, mouseTrace:api.getMouseDebugTrace(), mergeEditor: Boolean(vscode.window.tabGroups.activeTabGroup.activeTab?.input?.result), focused:vscode.window.state.focused, badge:api.getCurrentReviewUri() ? api.getReviewDecorationBadge(vscode.Uri.parse(api.getCurrentReviewUri())) : undefined, trace:api.getScmTreeCommandTrace(), scmFocusTrace, active:String(vscode.window.activeTextEditor?.document.uri), tabs:vscode.window.tabGroups.activeTabGroup.tabs.map(t=>({label:t.label,active:t.isActive})) });
  fs.writeFileSync(path.join(root,'ready.json'),JSON.stringify({ roots, version:vscode.version, ...state() }));
  await new Promise(resolve=> {
   const timer=setInterval(async()=> {
@@ -100,6 +104,8 @@ exports.run = async () => {
      tabWatch=vscode.window.tabGroups.onDidChangeTabs(()=>{const input=vscode.window.tabGroups.activeTabGroup.activeTab?.input; watchedTabs.push(String(input?.modified??input?.uri));});
     }
     else if(request.action==='watched-tabs') {tabWatch?.dispose(); value=watchedTabs;}
+    else if(request.action==='stage-settled') {await api.whenReviewNavigationSettled?.(); await api.whenStageTransactionsSettled(); await api.whenStageHistorySettled();}
+    else if(request.action==='settle-navigation') {await api.whenReviewNavigationSettled();}
     else if(request.action==='settle-worktree') {await api.whenWorktreePresentationSettled();}
     else if(request.action==='review-keys') {api.sampleKeyboardReviewKeys(request.keys); await api.whenKeyboardGestureSettled();}
     else if(request.action==='badge') value=api.getReviewDecorationBadge(vscode.Uri.file(path.join(roots[request.repo],request.file)));

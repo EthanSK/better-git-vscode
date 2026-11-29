@@ -4831,6 +4831,29 @@ suite('SCM change navigation E2E', () => {
 		assert.strictEqual(vscode.window.activeTextEditor?.document.uri.fsPath, wsUri('hold_b.txt').fsPath);
 	});
 
+	for (const editorKind of ['text', 'notebook'] as const) {
+		test(`clicked review keeps eyes mode when VS Code changes the active ${editorKind} editor before hold readiness`, async () => {
+			for (const name of ['hold_a.txt', 'hold_b.txt', 'hold_c.txt']) { write(name, name); }
+			if (editorKind === 'notebook') {
+				write('review.ipynb', JSON.stringify({ cells: [], metadata: {}, nbformat: 4, nbformat_minor: 5 }));
+			}
+			await refreshUntil(() => ['hold_a.txt', 'hold_b.txt', 'hold_c.txt'].every(isUntracked), 'click and hold files');
+			await openPlainAt('hold_b.txt', 0);
+			await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', { source: 'corsair', direction: 'next', initialMode: 'changes' });
+			if (editorKind === 'notebook') {
+				const notebook = await vscode.workspace.openNotebookDocument(wsUri('review.ipynb'));
+				await vscode.window.showNotebookDocument(notebook);
+			} else {
+				await openPlainAt('hold_c.txt', 0);
+			}
+			await openPlainAt('hold_b.txt', 0);
+			await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', 'corsair');
+			assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri('hold_b.txt')), '👀');
+			await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source: 'corsair', direction: 'next' });
+			assert.strictEqual(git('diff --cached --name-only'), '', 'the unfinished preview stays unstaged');
+		});
+	}
+
 	test('button-down hold retains its captured file across a manual editor switch', async () => {
 		for (const name of ['hold_a.txt', 'hold_b.txt', 'hold_c.txt']) { write(name, name); }
 		await refreshUntil(() => ['hold_a.txt', 'hold_b.txt', 'hold_c.txt'].every(isUntracked), 'hold cancellation files');
