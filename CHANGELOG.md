@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.4.0
+
+- Add local Hello Chat navigation for next and previous changes and changed files in the focused VS Code review.
+
 ## 1.3.0
 
 - Agentic Mouse Next and Previous follow the clicked file in the order shown by Source Control, including name, path, status, and folder views.

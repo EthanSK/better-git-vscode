@@ -58,6 +58,7 @@ import {
 } from "./keyboardReviewSession";
 import { MacKeyReleaseMonitor } from "./macKeyReleaseMonitor";
 import { registerAgentFlowSelectionBridge } from "./agentFlowSelectionBridge";
+import { listenForVoiceNavigation, VoiceNavigationAction, VoiceNavigationOutcome } from "./voiceNavigationBridge";
 import { registerDiffViewDisplay } from "./diffViewDisplay";
 import { registerStagedLfsImageProvider, resolveStagedLfsImage } from "./stagedLfsImage";
 
@@ -1359,6 +1360,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     // are no startup scans, expansion loops or configuration writes.
     let worktreeLinkQueue: Promise<void> = Promise.resolve();
     let worktreeLinkGeneration = 0;
+    let worktreeLinkPending = false;
     let worktreeFocusLossGeneration = 0;
     let worktreeWindowFocused = vscode.window.state.focused;
     let linkProgress: WorktreeLinkProgress | undefined;
@@ -1406,6 +1408,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         const initialPresentationIsCurrent = worktreePresentation.checkpoint();
         const originReturnSignal = worktreePresentation.beginOriginReturn();
         const generation = ++worktreeLinkGeneration;
+        worktreeLinkPending = true;
         openingReviewRoot = root;
         if (root && !belongsToReviewWorktree(root)) {
             reviewWorktreeGeneration++;
@@ -1615,6 +1618,8 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                     return presentation;
                 }, presentationExpiresAt);
             }
+        }).finally(() => {
+            if (isCurrent()) { worktreeLinkPending = false; }
         });
         worktreeLinkQueue = next.catch(() => {
             if (isCurrent()) { openingReviewRoot = undefined; }
@@ -1622,9 +1627,77 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         });
         return next;
     };
+    // Hello Chat's four voice commands share the usual navigation steps. Bind a
+    // request to the SCM tab instead of activeTextEditor, which can lag a row click. — GPT-6.2 Sol
+    const captureVoiceNavigation = (action: VoiceNavigationAction) => {
+        if (!vscode.window.state.focused) { return; }
+        const reviewIsBusy = () => worktreeLinkPending || !!openingReviewRoot || worktreePresentation.pending
+            || !!latestMouseHoldRequest?.active || !!latestMouseHoldRequest?.releaseQueued || !!liveKeyboardReview(keyboardReviewHolds());
+        if (reviewIsBusy()) {
+            debugLog("voice-navigation", `${action}: probe refused while a worktree switch or review hold owns the window.`);
+            return;
+        }
+        const activeTab = () => vscode.window.tabGroups.activeTabGroup.activeTab;
+        const tab = activeTab();
+        const uri = currentReviewFileUri();
+        // VS Code's Git API creates a fresh repository wrapper on each lookup.
+        // Its root URI is the stable worktree identity. — GPT-6.2 Sol
+        const worktree = repositoryForReviewUri(uri)?.rootUri.toString();
+        if (!tab || !uri || !worktree || !isChangeFileUri(uri) || !belongsToReviewWorktree(uri)) {
+            debugLog("voice-navigation", `${action}: probe refused without a current changed file in the review worktree.`);
+            return;
+        }
+        const tabGeneration = changeNavigationGeneration;
+        const focusGeneration = worktreeFocusLossGeneration;
+        const worktreeGeneration = reviewWorktreeGeneration;
+        const linkGeneration = worktreeLinkGeneration;
+        const originalEditor = visibleEditorForActiveTab();
+        const originalVersion = originalEditor?.document.version;
+        const stillAvailable = () => vscode.window.state.focused
+            && worktreeFocusLossGeneration === focusGeneration && reviewWorktreeGeneration === worktreeGeneration
+            && worktreeLinkGeneration === linkGeneration && !reviewIsBusy();
+        const stillBound = () => stillAvailable() && tabGeneration === changeNavigationGeneration && activeTab() === tab
+            && currentReviewFileUri()?.toString() === uri.toString() && repositoryForReviewUri(uri)?.rootUri.toString() === worktree
+            && isChangeFileUri(uri) && originalVersion === visibleEditorForActiveTab()?.document.version;
+        if (!stillBound()) { return; }
+        return async (mayStart: () => boolean): Promise<VoiceNavigationOutcome> => {
+            if (!mayStart() || !stillBound()) { return "refused"; }
+            let outcome: VoiceNavigationOutcome = "refused";
+            await serializeChangeNavigation(async check => {
+                if (!mayStart() || !stillBound()) { return; }
+                const position = () => {
+                    const editor = visibleEditorForActiveTab();
+                    const notebook = vscode.window.activeNotebookEditor;
+                    return JSON.stringify(editor ? [editor.selections, editor.visibleRanges]
+                        : notebook && notebook.notebook.uri.toString() === currentReviewFileUri()?.toString()
+                            ? [notebook.selections, notebook.visibleRanges] : null);
+                };
+                const before = position();
+                const checkpoint = () => {
+                    check();
+                    if (!stillAvailable()) { throw new NavigationSuperseded("voice review context changed"); }
+                };
+                outcome = "unknown";
+                lastNavDirection = action === "next-change" || action === "next-file" ? "next" : "previous";
+                mouseNavigationOrigins.clear();
+                await voiceNavigationSteps[action](checkpoint);
+                checkpoint();
+                const destination = currentReviewFileUri();
+                if (repositoryForReviewUri(destination)?.rootUri.toString() !== worktree) { return; }
+                outcome = destination?.toString() !== uri.toString() || activeTab() !== tab || position() !== before
+                    ? "moved" : "no-change";
+                requestCurrentHunkOverviewMarkerRefresh();
+            });
+            return outcome;
+        };
+    };
     const editorProcessId = Number(process.env.VSCODE_PID);
     if (process.platform === "darwin" && !vscode.env.remoteName && process.getuid
         && Number.isSafeInteger(editorProcessId) && editorProcessId > 0) {
+        const uid = process.getuid();
+        const voiceNavigation = listenForVoiceNavigation(`/tmp/better-git-voice-${uid}`, uid, editorProcessId,
+            captureVoiceNavigation, message => debugLog("voice-navigation", message));
+        if (voiceNavigation) { context.subscriptions.push(voiceNavigation); }
         worktreeWindows = new GitWorktreeWindowRouter(`/tmp/bgv-worktree-${process.getuid()}`, context.globalStorageUri.fsPath,
             editorProcessId, async root => {
                 if (!await canFocusWorktreeWindow) { return 0; }
@@ -6545,24 +6618,35 @@ const ordinaryChangeNavigation = (step: typeof goToNextDiffOnce): Promise<void> 
 const goToNextDiff = (): Promise<void> => ordinaryChangeNavigation(goToNextDiffOnce);
 const goToPreviousDiff = (): Promise<void> => ordinaryChangeNavigation(goToPreviousDiffOnce);
 
-const goToFirstOrNextFile = async () => {
+const goToFirstOrNextFile = async (check = noNavigationCheckpoint) => {
     // BUG 13 (v1.2.9): tab-first "is anything under review?" check via activeNavFilePath (see goToNextDiff).
-    if (!(await activeNavFilePath())) {
-        await openFirstFile();
+    const file = await activeNavFilePath();
+    check();
+    if (!file) {
+        await openFirstFile(check);
         return;
     }
 
-    await openNextFile();
+    await openNextFile(check);
 };
 
-const goToLastOrPreviousFile = async () => {
+const goToLastOrPreviousFile = async (check = noNavigationCheckpoint) => {
     // BUG 13 (v1.2.9): tab-first "is anything under review?" check via activeNavFilePath (see goToNextDiff).
-    if (!(await activeNavFilePath())) {
-        await openLastFile();
+    const file = await activeNavFilePath();
+    check();
+    if (!file) {
+        await openLastFile(check);
         return;
     }
 
-    await openPreviousFile();
+    await openPreviousFile(check);
+};
+
+const voiceNavigationSteps: Record<VoiceNavigationAction, (check: NavigationCheckpoint) => Promise<void>> = {
+    "next-change": goToNextDiffOnce,
+    "previous-change": goToPreviousDiffOnce,
+    "next-file": goToFirstOrNextFile,
+    "previous-file": goToLastOrPreviousFile,
 };
 
 // FEATURE (stage-and-next-changed-file — shift+alt+. QWERTY / shift+alt+v Dvorak): stage the whole current file, then jump straight to the next UNSTAGED file so

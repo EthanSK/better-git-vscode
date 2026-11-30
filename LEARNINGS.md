@@ -1,3 +1,9 @@
+## 2026-11-30 — Hello Chat navigation in the focused workbench
+
+Hello Chat's four ordinary review actions share Better Git's navigation queue. The local socket binds its probe to that workbench's focused tab and worktree. VS Code's Git API creates a new repository wrapper on every lookup, so compare the root URI instead of the wrapper. A delivered focus change, tab or worktree switch, pending link, or active hold invalidates the request before movement. The caller only executes once on the sole ready connection.
+
+The Mini ran the 1.4.0 candidate VSIX (SHA-256 `8b2ec883e7f03ce5453f5efe032d49cea0ce6d58d1df32f3e86c43a05ecc16dc`) in two real VS Code windows. Both held valid review tabs. Only the foreground window admitted each request. The four actions and rapid distinct inputs moved the intended review, while stale tab, focus, worktree and active hold requests were refused. All three fixture indexes matched. The existing Worktree link routing and Stage/Undo checks and 280 non-GUI tests passed. The native H Chat caller and working-window install were outside this candidate check.
+
 ## 2026-11-29 — Start review from the clicked Changes row
 
 The installed 1.2.191 bundle reproduced the reported jump on the Mac Mini with the diff already open. In Name order, `tsconfig.base.json` was row seven of eight. The first held Next wheel step opened row one, `01-first.md`, because Better Git walked the separate path order. A separate Previous run from row six in Name order jumped to row one on 1.2.191 and correctly moved to row five on 1.3.0. The Path control correctly moved to its adjacent row. Ethan’s original VS Code log captured the file and wheel step but omitted the native sort mode.

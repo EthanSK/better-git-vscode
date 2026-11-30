@@ -21,6 +21,7 @@ export class DeferredWorktreePresentation implements Disposable {
     private listener?: Disposable;
     private generation = 0;
     private originReturn?: AbortController;
+    get pending(): boolean { return this.listener !== undefined; }
     // Even after the editor opens, a slow-starting native origin return still belongs to this link.
     beginOriginReturn(): AbortSignal {
         this.cancelOriginReturn();
