@@ -3539,16 +3539,19 @@ suite('SCM change navigation E2E', () => {
 		assert.strictEqual(git('diff --cached --name-only'), '');
 	});
 
-	for (const direction of ['next', 'previous'] as const) {
-		test(`eyes advances after a native ${direction} wrap while the diff editor list is updating`, async () => {
+	for (const { direction, terminal } of [
+		{ direction: 'next', terminal: false }, { direction: 'previous', terminal: false },
+		{ direction: 'next', terminal: true }, { direction: 'previous', terminal: true },
+	] as const) {
+		test(`eyes ${terminal ? 'restores' : 'advances'} after a native ${direction} wrap while the diff editor list is updating`, async () => {
 			const current = 'committed/mod_a.txt';
-			const neighbor = direction === 'next' ? 'committed/zz_neighbor.txt' : 'committed/aa_neighbor.txt';
+			const neighbor = terminal ? undefined : direction === 'next' ? 'committed/zz_neighbor.txt' : 'committed/aa_neighbor.txt';
 			const content = lines(40, 'mod_a').split('\n');
 			content[4] = 'first edit';
 			content[24] = 'last edit';
 			write(current, content.join('\n'));
-			write(neighbor, 'next review');
-			await refreshUntil(() => inWorkingTree(current, 5) && isUntracked(neighbor), 'review pair');
+			if (neighbor) { write(neighbor, 'next review'); }
+			await refreshUntil(() => inWorkingTree(current, 5) && (!neighbor || isUntracked(neighbor)), 'review files');
 			const editor = await openWorkingDiffAt(current, direction === 'next' ? 24 : 4);
 			await focusIsolatedTestWindow();
 			const source = 'corsair';
@@ -3559,6 +3562,7 @@ suite('SCM change navigation E2E', () => {
 			const command = vscode.commands.executeCommand;
 			const native = `workbench.action.compareEditor.${direction}Change`;
 			let wrapped = false;
+			let wrapOrigin: number | undefined;
 			try {
 				vscode.commands.executeCommand = async function <T>(id: string, ...args: unknown[]): Promise<T> {
 					const before = editor.selection.active.line;
@@ -3566,6 +3570,7 @@ suite('SCM change navigation E2E', () => {
 					const after = editor.selection.active.line;
 					if (!wrapped && id === native && (direction === 'next' ? after < before : after > before)) {
 						wrapped = true;
+						wrapOrigin = before;
 						// Monaco moved the caret. Simulate the live gap before VS Code exposes
 						// that diff side again through visibleTextEditors. — GPT-6.2 Sol
 						Object.defineProperty(vscode.window, 'visibleTextEditors', {
@@ -3580,7 +3585,13 @@ suite('SCM change navigation E2E', () => {
 					await command('better-git-vscode.navigate-mouse-stage-preview', source, direction);
 				}
 				assert.ok(wrapped, 'the actual VS Code diff command wrapped inside the reviewed file');
-				assert.strictEqual(activeTabPath(), wsUri(neighbor).path, 'the same scroll step must advance to the next review file');
+				if (neighbor) {
+					assert.strictEqual(activeTabPath(), wsUri(neighbor).path, 'the same scroll step must advance to the next review file');
+				} else {
+					assert.strictEqual(activeTabPath(), wsUri(current).path, 'the worktree edge keeps the last file open');
+					assert.strictEqual(editor.selection.active.line, wrapOrigin, 'the worktree edge restores the pre-wrap caret');
+					assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(current)), '💥💥', 'the explicit edge step marks the last file');
+				}
 				assert.strictEqual(git('diff --cached --name-only'), '', 'scrolling only marks files');
 			} finally {
 				Object.defineProperty(vscode.window, 'visibleTextEditors', visibleEditors);
