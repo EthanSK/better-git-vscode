@@ -1,3 +1,11 @@
+## 2026-11-30 — Held Eyes review can wrap before the visible-editor list catches up
+
+Ethan's playlist model trace showed four real forward wraps from line 677 to line 1. The held review deferred file advance each time because the diff's editor was absent from VS Code's visible-editor list. The cursor was already at the top, so the following scroll resumed the same file. The releases in the trace staged zero files.
+
+The loading guard still defers when native navigation does nothing. If the native cursor actually wrapped, require that it belonged to the same captured tab and group before completing the held file boundary. The same exact editor can restore the saved cursor and viewport at the end of the worktree while the visible-editor list catches up.
+
+The Mini reproduced both directions against the shipped 1.3.0 JavaScript by withholding the editor from the visible list after a real Monaco wrap. Both passed on 1.3.1. The fixture confirmed scrolling leaves the index untouched, release stages only the reviewed file, and one Undo restores the index. Seven focused real VS Code tests and 275 non-GUI tests passed.
+
 ## 2026-11-29 — Start review from the clicked Changes row
 
 The installed 1.2.191 bundle reproduced the reported jump on the Mac Mini with the diff already open. In Name order, `tsconfig.base.json` was row seven of eight. The first held Next wheel step opened row one, `01-first.md`, because Better Git walked the separate path order. A separate Previous run from row six in Name order jumped to row one on 1.2.191 and correctly moved to row five on 1.3.0. The Path control correctly moved to its adjacent row. Ethan’s original VS Code log captured the file and wheel step but omitted the native sort mode.

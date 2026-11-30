@@ -2237,10 +2237,20 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             }
             // Wheel review only edits the pending set. The source-owned release is the
             // sole staging boundary, including ratchets already queued before it.
-            const preWheelView = captureMouseReviewView();
-            const previewAtFileBoundary = async (boundaryCheck: NavigationCheckpoint): Promise<void> => {
-                const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
-                if (activeTab?.input instanceof vscode.TabInputTextDiff && !visibleEditorForActiveTab()) {
+            const wheelGroup = vscode.window.tabGroups.activeTabGroup;
+            const wheelTab = wheelGroup.activeTab;
+            const activeEditor = vscode.window.activeTextEditor;
+            const preWheelView = captureMouseReviewView(activeEditor);
+            const previewAtFileBoundary: ReviewFileBoundary = async (boundaryCheck, wrappedEditor) => {
+                const group = vscode.window.tabGroups.activeTabGroup;
+                const activeTab = group.activeTab;
+                // Eyes could loop from the bottom to the top when VS Code reported the wrap
+                // before its visible-editor list caught up. A real wrap in this exact tab is
+                // enough to advance. A native no-op during loading still waits.
+                // Found and fixed by GPT-6.2 Sol.
+                const wrappedHere = wrappedEditor && group === wheelGroup && activeTab === wheelTab
+                    && isTextDiffSide(wrappedEditor, activeTab?.input, group.viewColumn);
+                if (activeTab?.input instanceof vscode.TabInputTextDiff && !visibleEditorForActiveTab() && !wrappedHere) {
                     mouseDebug(`${mouseSourceLabel(source)} stage preview boundary deferred, diff editor is not ready.`);
                     return;
                 }
@@ -2282,7 +2292,8 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 } else {
                     // Native diff commands wrap within the same file. At the outer
                     // worktree boundary retain the review position instead.
-                    await restoreMouseReviewView({ ...origin, change: selection.items[currentIndex], view: preWheelView }, boundaryCheck);
+                    await restoreMouseReviewView({ ...origin, change: selection.items[currentIndex], view: preWheelView },
+                        boundaryCheck, wrappedHere ? wrappedEditor : undefined);
                 }
                 const count = selectionUris(nextSelection).length;
                 mouseDebug(`${mouseSourceLabel(source)} stage preview marked ${count} ${count === 1 ? "file" : "files"}; ${plan.target ? `previewing ${path.basename(plan.target.uri.fsPath)}` : "end of this worktree"}. Release will stage.`);
@@ -6005,14 +6016,17 @@ const openNavigationTarget = async (entry: FileChange, check: NavigationCheckpoi
 const captureDepartingReviewPosition = (editor: vscode.TextEditor | undefined): ReviewFilePosition | undefined =>
     editor && editor === trackedPositionEditor && trackedPositionUri ? capturedReviewPosition(editor) : undefined;
 
+type ReviewFileBoundary = (check: NavigationCheckpoint, wrappedEditor?: vscode.TextEditor) => Promise<void>;
+
 const leaveReviewFile = async (
     departing: ReviewFilePosition | undefined,
     check: NavigationCheckpoint,
-    onFileBoundary: (check: NavigationCheckpoint) => Promise<void>,
+    onFileBoundary: ReviewFileBoundary,
+    wrappedEditor?: vscode.TextEditor,
 ): Promise<void> => {
     departingReviewPosition = departing?.fileUri === trackedPositionUri ? departing : undefined;
     try {
-        await onFileBoundary(check);
+        await onFileBoundary(check, wrappedEditor);
     } finally {
         departingReviewPosition = undefined;
     }
@@ -6072,20 +6086,32 @@ const serializeChangeNavigation = (
 };
 
 // Keep view restoration tied to the captured editor, never an opposite navigation guess.
-const captureMouseReviewView = (): MouseReviewView | undefined => {
+const isTextDiffSide = (editor: vscode.TextEditor, input: unknown, column: vscode.ViewColumn): boolean =>
+    input instanceof vscode.TabInputTextDiff
+    && (editor.viewColumn === column || (editor.viewColumn === undefined && vscode.window.activeTextEditor === editor))
+    && (editor.document.uri.toString() === input.modified.toString() || editor.document.uri.toString() === input.original.toString());
+
+const captureMouseReviewView = (activeDiffSide?: vscode.TextEditor): MouseReviewView | undefined => {
     const group = vscode.window.tabGroups.activeTabGroup;
     const tab = group.activeTab;
     if (!tab) { return undefined; }
     const input = tab.input;
     const uris = input instanceof vscode.TabInputTextDiff ? [input.original.toString(), input.modified.toString()]
         : input instanceof vscode.TabInputText ? [input.uri.toString()] : [];
+    const editors = vscode.window.visibleTextEditors.filter(editor =>
+        (editor.viewColumn === undefined || editor.viewColumn === group.viewColumn) && uris.includes(editor.document.uri.toString())
+    );
+    if (activeDiffSide && !editors.includes(activeDiffSide) && isTextDiffSide(activeDiffSide, input, group.viewColumn)) {
+        editors.push(activeDiffSide);
+    }
     return { input, preview: tab.isPreview, column: group.viewColumn,
-        editors: vscode.window.visibleTextEditors.filter(editor =>
-            (editor.viewColumn === undefined || editor.viewColumn === group.viewColumn) && uris.includes(editor.document.uri.toString())
-        ).map(editor => ({ uri: editor.document.uri.toString(), selections: [...editor.selections], top: editor.visibleRanges[0]?.start })) };
+        editors: editors.map(editor => ({ uri: editor.document.uri.toString(), selections: [...editor.selections], top: editor.visibleRanges[0]?.start })) };
 };
 
-const restoreMouseReviewView = async (origin: NonNullable<ReturnType<typeof mouseNavigationOrigins.get>>, check: NavigationCheckpoint): Promise<boolean> => {
+const restoreMouseReviewView = async (
+    origin: NonNullable<ReturnType<typeof mouseNavigationOrigins.get>>,
+    check: NavigationCheckpoint, wrappedEditor?: vscode.TextEditor
+): Promise<boolean> => {
     const view = origin.view;
     if (!view) { return false; }
     check();
@@ -6110,7 +6136,10 @@ const restoreMouseReviewView = async (origin: NonNullable<ReturnType<typeof mous
     pendingReviewPosition = undefined; // Explicit gesture cancellation restores its captured origin, not a later cached visit.
     for (const saved of view.editors) {
         const editor = vscode.window.visibleTextEditors.find(candidate =>
-            (candidate.viewColumn === undefined || candidate.viewColumn === view.column) && candidate.document.uri.toString() === saved.uri);
+            (candidate.viewColumn === undefined || candidate.viewColumn === view.column) && candidate.document.uri.toString() === saved.uri)
+            ?? (wrappedEditor?.document.uri.toString() === saved.uri
+                && isTextDiffSide(wrappedEditor, vscode.window.tabGroups.activeTabGroup.activeTab?.input, view.column)
+                ? wrappedEditor : undefined);
         if (!editor) { continue; }
         editor.selections = saved.selections.map(selection => new vscode.Selection(
             editor.document.validatePosition(selection.anchor), editor.document.validatePosition(selection.active)));
@@ -6333,7 +6362,7 @@ const stageReviewHoldOrigin = (
 
 const goToNextDiffOnce = async (
     check: NavigationCheckpoint,
-    onFileBoundary: (check: NavigationCheckpoint) => Promise<void> = check => openNextFile(check, true),
+    onFileBoundary: ReviewFileBoundary = check => openNextFile(check, true),
     fastWheel = false,
     onMissingFile: (check: NavigationCheckpoint) => Promise<void> = openFirstFile
 ) => {
@@ -6426,7 +6455,8 @@ const goToNextDiffOnce = async (
         // "Jump to next file: ...?" modal would defeat that. (The old promptBeforeNextFile setting +
         // its modal confirmation path were removed entirely — see CHANGELOG v1.0.2.)
         debugLog("nav", `next: no forward change in file (before=L${(lineBefore ?? -1) + 1} after=L${(lineAfter ?? -1) + 1}) -> openNextFile()`);
-        await leaveReviewFile(departing, check, onFileBoundary);
+        const wrappedEditor = lineBefore !== undefined && lineAfter !== undefined && lineAfter < lineBefore ? navEditor : undefined;
+        await leaveReviewFile(departing, check, onFileBoundary, wrappedEditor);
         return;
     }
 
@@ -6440,7 +6470,7 @@ const goToNextDiffOnce = async (
 
 const goToPreviousDiffOnce = async (
     check: NavigationCheckpoint,
-    onFileBoundary: (check: NavigationCheckpoint) => Promise<void> = openPreviousFile,
+    onFileBoundary: ReviewFileBoundary = openPreviousFile,
     fastWheel = false,
     onMissingFile: (check: NavigationCheckpoint) => Promise<void> = openLastFile
 ) => {
@@ -6517,7 +6547,8 @@ const goToPreviousDiffOnce = async (
     if (lineBefore === undefined || lineAfter === undefined || !(lineAfter < lineBefore)) {
         // Out of changes in the current file -> jump straight to the previous changed file, NO prompt.
         // Same rationale as goToNextDiff: the confirmation modal was removed entirely (see CHANGELOG v1.0.2).
-        await leaveReviewFile(departing, check, onFileBoundary);
+        const wrappedEditor = lineBefore !== undefined && lineAfter !== undefined && lineAfter > lineBefore ? navEditor : undefined;
+        await leaveReviewFile(departing, check, onFileBoundary, wrappedEditor);
         return;
     }
 

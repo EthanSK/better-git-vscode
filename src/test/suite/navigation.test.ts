@@ -3539,6 +3539,61 @@ suite('SCM change navigation E2E', () => {
 		assert.strictEqual(git('diff --cached --name-only'), '');
 	});
 
+	for (const direction of ['next', 'previous'] as const) {
+		test(`eyes advances after a native ${direction} wrap while the diff editor list is updating`, async () => {
+			const current = 'committed/mod_a.txt';
+			const neighbor = direction === 'next' ? 'committed/zz_neighbor.txt' : 'committed/aa_neighbor.txt';
+			const content = lines(40, 'mod_a').split('\n');
+			content[4] = 'first edit';
+			content[24] = 'last edit';
+			write(current, content.join('\n'));
+			write(neighbor, 'next review');
+			await refreshUntil(() => inWorkingTree(current, 5) && isUntracked(neighbor), 'review pair');
+			const editor = await openWorkingDiffAt(current, direction === 'next' ? 24 : 4);
+			await focusIsolatedTestWindow();
+			const source = 'corsair';
+			await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', { source, direction, initialMode: 'changes', navigateOnButtonDown: false });
+			await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+			const visibleEditors = Object.getOwnPropertyDescriptor(vscode.window, 'visibleTextEditors');
+			assert.ok(visibleEditors?.get && visibleEditors.configurable);
+			const command = vscode.commands.executeCommand;
+			const native = `workbench.action.compareEditor.${direction}Change`;
+			let wrapped = false;
+			try {
+				vscode.commands.executeCommand = async function <T>(id: string, ...args: unknown[]): Promise<T> {
+					const before = editor.selection.active.line;
+					const result = await command<T>(id, ...args);
+					const after = editor.selection.active.line;
+					if (!wrapped && id === native && (direction === 'next' ? after < before : after > before)) {
+						wrapped = true;
+						// Monaco moved the caret. Simulate the live gap before VS Code exposes
+						// that diff side again through visibleTextEditors. — GPT-6.2 Sol
+						Object.defineProperty(vscode.window, 'visibleTextEditors', {
+							...visibleEditors,
+							get: () => (visibleEditors.get?.call(vscode.window) as vscode.TextEditor[])
+								.filter(candidate => candidate !== editor),
+						});
+					}
+					return result;
+				};
+				for (let step = 0; step < 5 && !wrapped; step++) {
+					await command('better-git-vscode.navigate-mouse-stage-preview', source, direction);
+				}
+				assert.ok(wrapped, 'the actual VS Code diff command wrapped inside the reviewed file');
+				assert.strictEqual(activeTabPath(), wsUri(neighbor).path, 'the same scroll step must advance to the next review file');
+				assert.strictEqual(git('diff --cached --name-only'), '', 'scrolling only marks files');
+			} finally {
+				Object.defineProperty(vscode.window, 'visibleTextEditors', visibleEditors);
+				vscode.commands.executeCommand = command;
+			}
+			await command('better-git-vscode.finish-mouse-navigation-hold', { source, direction });
+			assert.strictEqual(git('diff --cached --name-only'), current);
+			await extensionApi.whenStageTransactionsSettled();
+			await command('better-git-vscode.undo-last-stage-and-advance');
+			assert.strictEqual(git('diff --cached --name-only'), '');
+		});
+	}
+
 	test('eyes terminal modified file stays preview until all its hunks are passed', async () => {
 		const content = lines(40, 'mod_a').split('\n'); content[4] = 'first EDIT'; content[24] = 'last EDIT';
 		write('committed/mod_a.txt', content.join('\n') + '\n');

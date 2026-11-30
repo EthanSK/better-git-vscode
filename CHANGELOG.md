@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.3.1
+
+- Keep Eyes review moving to the adjacent file when VS Code wraps the current diff and briefly loses track of its editor.
+
 ## 1.3.0
 
 - Agentic Mouse Next and Previous follow the clicked file in the order shown by Source Control, including name, path, status, and folder views.
