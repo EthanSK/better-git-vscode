@@ -8,6 +8,8 @@ The Mini reproduced both directions against the shipped 1.3.0 JavaScript by with
 
 Two more real VS Code cases hid the exact editor after a wrap at the last file in either direction. Both confirmed that the pre-wrap caret was restored, the last file was marked, and release and Undo kept their exact behavior.
 
+The live 1.3.1 trial advanced from `playlist.model.ts` to `profile-picture.model.ts`, staged only the playlist file on release and saved its Undo receipt. The official Marketplace gate matched the VSIX SHA-256 `759d9e693bdefe5d95e6fd27101851b0be53291455e600376715104c41afae22`. VS Code's CLI skipped the exact-version Gallery install while the same VSIX was registered. Replacing the registration through supported CLI commands at an idle boundary restored Gallery source, the Marketplace UUID and automatic updates without a pin. All ten installed files matched. The working window's restarted host activated 1.3.1 at 23:17:21 UTC and kept its current diff open. An index observer briefly retried the existing stage-history lock during startup and the stale-lock path recovered it.
+
 ## 2026-11-29 — Start review from the clicked Changes row
 
 The installed 1.2.191 bundle reproduced the reported jump on the Mac Mini with the diff already open. In Name order, `tsconfig.base.json` was row seven of eight. The first held Next wheel step opened row one, `01-first.md`, because Better Git walked the separate path order. A separate Previous run from row six in Name order jumped to row one on 1.2.191 and correctly moved to row five on 1.3.0. The Path control correctly moved to its adjacent row. Ethan’s original VS Code log captured the file and wheel step but omitted the native sort mode.
