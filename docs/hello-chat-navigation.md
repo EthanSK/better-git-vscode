@@ -3,6 +3,13 @@
 Better Git exposes four one-shot review actions for local Hello Chat on macOS.
 Built-in phrases and custom commands use the same action values.
 
+The [versioned JSON contract](hello-chat-navigation-v1.json) is the editable
+source for the facts below and for Better Git's TypeScript constants. Run
+`npm run protocol:generate` after editing it.
+
+<!-- BEGIN HELLO CHAT facts -->
+## Version 1
+
 | Action | Better Git owner |
 | --- | --- |
 | `next-change` | `better-git-vscode.next-scm-change` |
@@ -10,22 +17,35 @@ Built-in phrases and custom commands use the same action values.
 | `next-file` | `better-git-vscode.next-changed-file` |
 | `previous-file` | `better-git-vscode.previous-changed-file` |
 
-## Version 1
+Discover endpoints at `/tmp/better-git-voice-{uid}/vscode-{codePid}-{extensionHostPid}-{uuid}.sock`.
+The admission window is 3000 ms from the phrase's original timestamp.
+A request frame can use up to 512 bytes including its newline.
+
+| Action outcome | Meaning |
+| --- | --- |
+| `moved` | Better Git observed a different tab, file, selection, or viewport in the bound worktree. |
+| `no-change` | The navigation completed and the observed review view did not change. |
+| `refused` | Better Git declined to start. |
+| `unknown` | Better Git could no longer confirm the outcome after the action started. A lost connection after sending execute has the same meaning to the client. |
+<!-- END HELLO CHAT facts -->
+
+## Sending a request
 
 When the phrase is accepted, capture the foreground VS Code application's PID, a
 new UUID v4, and the current Unix time in integer milliseconds. VS Code must
-already be foreground. Discover the current user's endpoints at
-`/tmp/better-git-voice-<uid>/vscode-<Code PID>-<extension host PID>-<UUID>.sock`.
+already be foreground. Substitute the values in the endpoint templates above.
 Use matching sockets owned by the current user under the owner-only directory.
 The Code PID is the native app PID. Multiple workbench windows can share it.
 
-Messages are UTF-8 JSON objects followed by one newline. Each request frame
-fits in 512 bytes including the newline. Open a separate connection to each
-candidate and send this probe with the phrase's original ID and time.
+Messages are UTF-8 JSON objects followed by one newline. Open a separate
+connection to each candidate and send this probe with the phrase's original ID
+and time.
 
+<!-- BEGIN HELLO CHAT probe -->
 ```json
 {"version":1,"type":"probe","id":"b21532d0-6d21-48a6-9f0b-bf0bd2193a52","issuedAtMs":1796000000000,"action":"next-change"}
 ```
+<!-- END HELLO CHAT probe -->
 
 The server replies with `version`, `id` and `status`. A focused workbench with a
 valid current review file replies `ready` and keeps the connection open. A
@@ -35,21 +55,16 @@ in the reply. The open connection holds that workbench's exact tab and repo.
 
 When exactly one connection returns `ready`, close the others. Recheck the
 foreground Code PID immediately before sending this second frame on the
-original connection. Both probe and action admission use the same three-second
-window measured from `issuedAtMs`. Future dates are refused.
+original connection. The admission window applies to both probe and action.
+Future dates are refused.
 
+<!-- BEGIN HELLO CHAT execute -->
 ```json
 {"version":1,"type":"execute","id":"b21532d0-6d21-48a6-9f0b-bf0bd2193a52"}
 ```
+<!-- END HELLO CHAT execute -->
 
 The server returns one final reply and closes the connection.
-
-| Status | Meaning |
-| --- | --- |
-| `moved` | Better Git observed a different tab, file, selection, or viewport in the bound worktree. |
-| `no-change` | The navigation completed and the observed review view did not change. |
-| `refused` | Better Git declined to start. |
-| `unknown` | Better Git could no longer confirm the outcome after the action started. A lost connection after sending execute has the same meaning to the client. |
 
 A focus change, editor or worktree switch, worktree link in progress, or active
 keyboard or pointer review hold can invalidate the request. A fresh request

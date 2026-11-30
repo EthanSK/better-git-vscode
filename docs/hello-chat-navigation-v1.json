@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "actions": {
+    "next-change": "better-git-vscode.next-scm-change",
+    "previous-change": "better-git-vscode.previous-scm-change",
+    "next-file": "better-git-vscode.next-changed-file",
+    "previous-file": "better-git-vscode.previous-changed-file"
+  },
+  "probeStatuses": ["ready", "refused"],
+  "outcomes": {
+    "moved": "Better Git observed a different tab, file, selection, or viewport in the bound worktree.",
+    "no-change": "The navigation completed and the observed review view did not change.",
+    "refused": "Better Git declined to start.",
+    "unknown": "Better Git could no longer confirm the outcome after the action started. A lost connection after sending execute has the same meaning to the client."
+  },
+  "admissionMs": 3000,
+  "maxFrameBytes": 512,
+  "endpoint": {
+    "directoryTemplate": "/tmp/better-git-voice-{uid}",
+    "socketNameTemplate": "vscode-{codePid}-{extensionHostPid}-{uuid}.sock"
+  }
+}

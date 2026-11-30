@@ -1678,7 +1678,9 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                     if (!stillAvailable()) { throw new NavigationSuperseded("voice review context changed"); }
                 };
                 outcome = "unknown";
+                // BEGIN HELLO CHAT direction
                 lastNavDirection = action === "next-change" || action === "next-file" ? "next" : "previous";
+                // END HELLO CHAT direction
                 mouseNavigationOrigins.clear();
                 await voiceNavigationSteps[action](checkpoint);
                 checkpoint();
@@ -1695,7 +1697,11 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     if (process.platform === "darwin" && !vscode.env.remoteName && process.getuid
         && Number.isSafeInteger(editorProcessId) && editorProcessId > 0) {
         const uid = process.getuid();
-        const voiceNavigation = listenForVoiceNavigation(`/tmp/better-git-voice-${uid}`, uid, editorProcessId,
+        const voiceNavigation = listenForVoiceNavigation(
+            // BEGIN HELLO CHAT directory
+            `/tmp/better-git-voice-${uid}`,
+            // END HELLO CHAT directory
+            uid, editorProcessId,
             captureVoiceNavigation, message => debugLog("voice-navigation", message));
         if (voiceNavigation) { context.subscriptions.push(voiceNavigation); }
         worktreeWindows = new GitWorktreeWindowRouter(`/tmp/bgv-worktree-${process.getuid()}`, context.globalStorageUri.fsPath,
@@ -6642,12 +6648,14 @@ const goToLastOrPreviousFile = async (check = noNavigationCheckpoint) => {
     await openPreviousFile(check);
 };
 
+// BEGIN HELLO CHAT navigation
 const voiceNavigationSteps: Record<VoiceNavigationAction, (check: NavigationCheckpoint) => Promise<void>> = {
     "next-change": goToNextDiffOnce,
     "previous-change": goToPreviousDiffOnce,
     "next-file": goToFirstOrNextFile,
     "previous-file": goToLastOrPreviousFile,
 };
+// END HELLO CHAT navigation
 
 // FEATURE (stage-and-next-changed-file — shift+alt+. QWERTY / shift+alt+v Dvorak): stage the whole current file, then jump straight to the next UNSTAGED file so
 // you can review-and-stage without reaching for the mouse to click the + each time.

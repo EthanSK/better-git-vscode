@@ -5,17 +5,21 @@ import * as net from "net";
 import * as path from "path";
 import { randomUUID } from "crypto";
 
+// BEGIN HELLO CHAT facts
 const actions = ["next-change", "previous-change", "next-file", "previous-file"] as const;
 export type VoiceNavigationAction = typeof actions[number];
+type VoiceNavigationProbeStatus = "ready" | "refused";
 export type VoiceNavigationOutcome = "moved" | "no-change" | "refused" | "unknown";
+const protocolVersion = 1;
+const requestLifetimeMs = 3000;
+const maxFrameBytes = 512;
+// END HELLO CHAT facts
 type Navigate = (mayStart: () => boolean) => Promise<VoiceNavigationOutcome>;
 type Probe = { id: string; issuedAtMs: number; action: VoiceNavigationAction };
 
-const requestLifetimeMs = 3_000;
 const finishedRequestRetentionMs = 30_000;
 const maxRequestIds = 1024;
 const maxClients = 32;
-const maxFrameBytes = 512;
 
 function readMessage(frame: Buffer): Record<string, unknown> | undefined {
     try {
@@ -27,7 +31,7 @@ function readMessage(frame: Buffer): Record<string, unknown> | undefined {
 
 function readProbe(message: Record<string, unknown>): Probe | undefined {
     const { id, issuedAtMs, action } = message;
-    if (message.version !== 1 || message.type !== "probe" || Object.keys(message).length !== 5
+    if (message.version !== protocolVersion || message.type !== "probe" || Object.keys(message).length !== 5
         || typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
         || typeof issuedAtMs !== "number" || !Number.isSafeInteger(issuedAtMs) || issuedAtMs <= 0) { return; }
     const knownAction = actions.find(candidate => candidate === action);
@@ -59,7 +63,9 @@ export function listenForVoiceNavigation(
         return;
     }
 
+    // BEGIN HELLO CHAT socket
     const destination = path.join(directory, `vscode-${editorPID}-${process.pid}-${randomUUID()}.sock`);
+    // END HELLO CHAT socket
     const clients = new Set<net.Socket>();
     // Scoped to a live workbench. Mark at execute, so probing several windows does
     // not consume the request in any of them. An open operation never expires. — GPT-6.2 Sol
@@ -96,20 +102,21 @@ export function listenForVoiceNavigation(
                 let navigate;
                 try { navigate = isFresh(probe) ? capture(probe.action) : undefined; }
                 catch { log("Could not capture the voice review context."); }
-                const reply = { version: 1, id: probe.id, status: navigate ? "ready" : "refused" };
+                const reply: { version: number; id: string; status: VoiceNavigationProbeStatus } =
+                    { version: protocolVersion, id: probe.id, status: navigate ? "ready" : "refused" };
                 if (!navigate) { socket.end(JSON.stringify(reply) + "\n"); return; }
                 request = { probe, navigate };
                 socket.write(JSON.stringify(reply) + "\n");
                 return;
             }
             const { probe, navigate } = request;
-            if (message.version !== 1 || message.type !== "execute" || message.id !== probe.id
+            if (message.version !== protocolVersion || message.type !== "execute" || message.id !== probe.id
                 || Object.keys(message).length !== 3) { socket.destroy(); return; }
             executing = true;
             const started = performance.now();
             const reply = (status: VoiceNavigationOutcome) => {
                 log(`${probe.action}: ${status} (${Math.round(performance.now() - started)} ms).`);
-                if (!socket.destroyed) { socket.end(JSON.stringify({ version: 1, id: probe.id, status }) + "\n"); }
+                if (!socket.destroyed) { socket.end(JSON.stringify({ version: protocolVersion, id: probe.id, status }) + "\n"); }
             };
             const now = performance.now();
             for (const [id, expires] of usedRequests) {
