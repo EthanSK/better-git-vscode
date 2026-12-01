@@ -1,3 +1,11 @@
+## 2026-12-01 — Retry a transient Eyes host proof failure at startup
+
+After a working-window restart, 1.4.1 activated but its single `/bin/ps` identity query failed. The old host had retired its receipt, so Agentic Mouse correctly refused Play until another activation. Both PIDs remained alive and the same query later worked. No evidence in the old log distinguishes a timeout from another subprocess failure.
+
+Retry transient subprocess failures only during activation. Keep proof checks intact, cap retries at two, and cancel them when the activation disposes. The regression forces a timeout followed by a real `ps` read and verifies exact receipt identities. A second check disposes during retry and verifies that no receipt appears. The Mini's six Eyes Play cases pass with the repeat/expiry fixture starting far enough from the worktree edge to distinguish edge completion from expiry.
+
+The Marketplace verified 1.4.2 at VSIX SHA-256 `f1f6f01512990dfa3c851893c0033cf6b409a1be60ee7438283e56fd4fb5f2b9`. Better Git activated in the working window at 16:24:27 and 16:36:03 UTC and published a real three-capability receipt each time. The unversioned Gallery install matched all ten files, with automatic updates enabled and no pin.
+
 ## 2026-12-01 — Wheel click plays the current Eyes direction
 
 The recurring live failure had two distinct signatures. Five fresh Razer clicks reached Agentic Mouse during a false host qualification result and never reached Better Git. In another hold Better Git stopped Play at 15:52:23.551 UTC while the side button remained down. Agentic Mouse logged a second click at 15:52:34.523 as requested, but its prior session prevented it from sending a new start. Checking the time between scroll and click cannot explain either signature.
