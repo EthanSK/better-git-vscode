@@ -6,6 +6,8 @@ Retry transient subprocess failures only during activation. Keep proof checks in
 
 The Marketplace verified 1.4.2 at VSIX SHA-256 `f1f6f01512990dfa3c851893c0033cf6b409a1be60ee7438283e56fd4fb5f2b9`. Better Git activated in the working window at 16:24:27 and 16:36:03 UTC and published a real three-capability receipt each time. The unversioned Gallery install matched all ten files, with automatic updates enabled and no pin.
 
+The final same-package Gallery extension-host restart succeeded at 17:05 UTC without closing the working tab or leaving VS Code in the foreground. A genuine 1.4.2 receipt from the new host did not restore Mouse admission. The installed VS Code Unix diagnostic builds a process tree as it reads PID-ordered `ps` rows and only keeps a child whose parent has already been read. When macOS PIDs wrap, the genuine extension host can sort ahead of the long-running Code main process and disappear from `code --status`. This was observed with the original and replacement extension hosts, and the actual parent relationship was confirmed independently. A newer window renderer can disappear for the same reason. An incomplete diagnostic proves neither a missing activation nor a complete window list.
+
 ## 2026-12-01 — Wheel click plays the current Eyes direction
 
 The recurring live failure had two distinct signatures. Five fresh Razer clicks reached Agentic Mouse during a false host qualification result and never reached Better Git. In another hold Better Git stopped Play at 15:52:23.551 UTC while the side button remained down. Agentic Mouse logged a second click at 15:52:34.523 as requested, but its prior session prevented it from sending a new start. Checking the time between scroll and click cannot explain either signature.
