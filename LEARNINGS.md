@@ -4,6 +4,8 @@ Ethan asked to scroll once during a side-button hold, then click the wheel like 
 
 The running host advertises Play independently of ordinary Eyes support. The short lease binds one session and source to the active hold. A delayed start cannot bind to another hold, and renewal cannot restart a stopped session. The Mini drove both mouse sources, the real VS Code URI handler, both worktree edges, release during repeated hunk movement, and exact staging and Undo in disposable fixtures. The 279 non-GUI tests also passed.
 
+The 750 ms limit measures the age of each Play message, beginning at the click or renewal. The shipped 1.4.0 bundle on the Mini accepted a real VS Code Play URI six seconds after the preceding wheel step, with the same side-button hold still active. Release still stopped movement and left the current preview unstaged. Diagnose lost clicks separately from delayed packets so a longer human pause does not require a longer disconnect timeout.
+
 The Marketplace gate verified 1.4.0 against VSIX SHA-256 `8ead8c6e80706673f38f18248f7b6710dc2de6e4a3b96bec882b59b163299d5f`. All ten installed files matched, with Gallery source, the expected Marketplace UUID, automatic updates and no pin. **Developer: Restart Extension Host** reused the running extension list and activated 1.3.1 even after the package was verified on disk. The Extensions view's **Restart Extensions** button applied the pending running-extension update. Window 1 activated 1.4.0 at 02:21:03 UTC and wrote both host capabilities. The control preserved the prior foreground and the active review tab.
 
 ## 2026-12-01 — Razer Eyes entry overlapped the recorder shortcut
