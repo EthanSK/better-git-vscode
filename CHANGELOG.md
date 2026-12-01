@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.4.1
+
+- Start Eyes Play again with a fresh wheel click if it stopped during the same hold. With the matching Agentic Mouse update, a click during Play uses the latest scroll direction for the next step.
+
 ## 1.4.0
 
 - With the matching Agentic Mouse update, hold Next or Previous, scroll in Eyes review, then click the wheel to keep reviewing in that direction. Release the side button to stop and stage the marked files with one Undo.

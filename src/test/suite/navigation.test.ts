@@ -4221,6 +4221,57 @@ suite('SCM change navigation E2E', () => {
 		}
 	});
 
+	test('Eyes Play uses new clicks while moving and after expiry in the same hold', async () => {
+		const source = 'razer';
+		const file = 'eyes_play_again.txt';
+		write(file, lines(500, 'Eyes Play again'));
+		await refreshUntil(() => isUntracked(file), 'long untracked Eyes Play file');
+		await openPlainAt(file, 0);
+		await focusIsolatedTestWindow();
+		const editor = visibleEditorFor(wsUri(file))!;
+		const config = vscode.workspace.getConfiguration('better-git-vscode');
+		const previousLogging = config.inspect<boolean>('debugLogging')?.globalValue;
+		const previousNavigate = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
+		await config.update('debugLogging', true, vscode.ConfigurationTarget.Global);
+		await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+		let renew: ReturnType<typeof setInterval> | undefined;
+		try {
+			await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold',
+				{ source, direction: 'next', initialMode: 'changes' });
+			await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+			extensionApi.clearMouseDebugTrace();
+			const send = (action: string, id: string) => extensionApi.sampleReviewUri!(vscode.Uri.parse(
+				`vscode://ethansk.better-git-vscode/mouse-stage-preview-play/${action}?source=${source}&id=${id}&atMs=${Date.now()}`));
+			const first = 'e8ed0e15-a2df-41cc-a860-0d5c28776028';
+			const reverse = 'c0057595-a292-4dd7-9027-6120c8f91776';
+			const restart = '8357c673-167a-406a-a0d1-4f3d3da2ca0c';
+			await sleep(4);
+			await send('next', first);
+			renew = setInterval(() => { void send('renew', first); }, 250);
+			const furthest = await poll(() => editor.selection.active.line >= 100 && editor.selection.active.line, 'several forward steps');
+			clearInterval(renew);
+			await send('previous', reverse);
+			await send('stop', first);
+			await poll(() => editor.selection.active.line < furthest, 'new click to reverse the active loop');
+			assert.strictEqual(extensionApi.getMouseDebugTrace().filter(line => line.startsWith('Eyes play started:')).length, 1);
+			await poll(() => extensionApi.getMouseDebugTrace().some(line => line === 'Eyes play stopped: lease ended.'),
+				'receiver lease to end while the physical hold remains active');
+			const pausedAt = editor.selection.active.line;
+			await send('next', restart);
+			await poll(() => editor.selection.active.line > pausedAt + 5, 'new click to start again without releasing the side button');
+			await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction: 'next' });
+			const released = editor.selection.active.line;
+			await sleep(800);
+			assert.strictEqual(editor.selection.active.line, released);
+			assert.strictEqual(git('diff --cached --name-only'), '');
+		} finally {
+			clearInterval(renew);
+			await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', source);
+			await config.update('experimentalMouseHoldNavigateOnButtonDown', previousNavigate, vscode.ConfigurationTarget.Global);
+			await config.update('debugLogging', previousLogging, vscode.ConfigurationTarget.Global);
+		}
+	});
+
 	test('held Razer preview wheel reviews hunks and previous files without staging before release', async () => {
 		const config = vscode.workspace.getConfiguration('better-git-vscode');
 		await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);

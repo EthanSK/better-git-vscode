@@ -1,5 +1,9 @@
 ## 2026-12-01 — Wheel click plays the current Eyes direction
 
+The recurring live failure had two distinct signatures. Five fresh Razer clicks reached Agentic Mouse during a false host qualification result and never reached Better Git. In another hold Better Git stopped Play at 15:52:23.551 UTC while the side button remained down. Agentic Mouse logged a second click at 15:52:34.523 as requested, but its prior session prevented it from sending a new start. Checking the time between scroll and click cannot explain either signature.
+
+Each genuine middle click gets a fresh ID when both apps support the click capability. The extension uses the exact current hold, takes the new direction on the next step of its existing loop, and rejects older click IDs. A new click can also start after the last lease ended. The Mini passed real VS Code reversal and restart in one hold, and release still stopped movement and did not stage the unfinished preview. Six focused Mini cases and 281 non-GUI tests passed.
+
 Ethan asked to scroll once during a side-button hold, then click the wheel like Play. Keyboard repeat already receives OS key events, but keyboard Eyes and wheel Eyes share one navigation step. Play keeps the current mouse hold and runs that step at the keyboard cadence, with one step in flight and no movement queued behind it. Native release still owns staging and Undo. Reaching the worktree edge completes the normal final-file ratchet and stops playback.
 
 The running host advertises Play independently of ordinary Eyes support. The short lease binds one session and source to the active hold. A delayed start cannot bind to another hold, and renewal cannot restart a stopped session. The Mini drove both mouse sources, the real VS Code URI handler, both worktree edges, release during repeated hunk movement, and exact staging and Undo in disposable fixtures. The 279 non-GUI tests also passed.

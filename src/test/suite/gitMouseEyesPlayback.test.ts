@@ -23,7 +23,7 @@ suite("Mouse Eyes playback", () => {
     test("renew cannot start playback, stale packets cannot bind, and stop can beat start", async () => {
         let steps = 0;
         const playback = new MouseEyesPlayback(() => undefined, () => 1500, () => 0);
-        const bind = () => ({ startedAt: 1000, isCurrent: () => true, step: async () => { steps++; return false; } });
+        const bind = () => ({ hold: {}, startedAt: 1000, isCurrent: () => true, step: async () => { steps++; return false; } });
         playback.receive(packet("renew", 1200), bind);
         playback.receive(packet("next", 751), bind);
         playback.receive(packet("next", 1501), bind);
@@ -43,7 +43,7 @@ suite("Mouse Eyes playback", () => {
         const seen: string[] = [];
         let finish!: (ended: boolean) => void;
         const playback = new MouseEyesPlayback(() => undefined, () => 1_001 + now, () => now);
-        const bind = () => ({ startedAt: 1000, isCurrent: () => true,
+        const bind = () => ({ hold: {}, startedAt: 1000, isCurrent: () => true,
             step: (direction: string) => { seen.push(direction); return new Promise<boolean>(resolve => { finish = resolve; }); },
         });
         try {
@@ -70,7 +70,8 @@ suite("Mouse Eyes playback", () => {
     test("an expired or ended hold cannot resume", async () => {
         let now = 0, steps = 0;
         const playback = new MouseEyesPlayback(() => undefined, () => 1_001 + now, () => now);
-        const bind = () => ({ startedAt: 1000, isCurrent: () => true, step: async () => { steps++; return false; } });
+        const hold = {};
+        const bind = () => ({ hold, startedAt: 1000, isCurrent: () => true, step: async () => { steps++; return false; } });
         try {
             playback.receive(packet("next", 1001), bind);
             now = EYES_PLAYBACK_LEASE_MS;
@@ -79,6 +80,57 @@ suite("Mouse Eyes playback", () => {
             assert.strictEqual(steps, 1, "renewal after expiry cannot start a new step");
             playback.receive(packet("next", 1_001 + now), bind);
             assert.strictEqual(steps, 1, "a delayed restart of the retired ID is refused");
+        } finally { playback.stop("fixture ended"); }
+    });
+
+    test("a new click continues the one active loop in the newest direction", async () => {
+        const nextId = "0f843ad4-32ea-4fdc-a8d5-60695a3140f0";
+        const olderId = "951bbf6a-bb2c-4d6b-9f2b-e4bd69c6bb07";
+        const hold = {};
+        let now = 1001;
+        let finish!: (ended: boolean) => void;
+        const seen: string[] = [];
+        const playback = new MouseEyesPlayback(() => undefined, () => now, () => now);
+        const bind = () => ({ hold, startedAt: 1000, isCurrent: () => true,
+            step: (direction: string) => {
+                seen.push(direction);
+                return new Promise<boolean>(resolve => { finish = resolve; });
+            },
+        });
+        try {
+            playback.receive(packet("next", now), bind);
+            now = 1100;
+            playback.receive(packet("previous", now, "razer", nextId), bind);
+            playback.receive(packet("next", 1090, "razer", olderId), bind);
+            playback.receive(packet("stop", now), bind);
+            playback.receive(packet("stop", now, "corsair", nextId), bind);
+            assert.deepStrictEqual(seen, ["next"]);
+            finish(true);
+            await wait(80);
+            assert.deepStrictEqual(seen, ["next", "previous"], "the old request cannot stop or redirect the continued loop");
+            playback.stop("released", "razer");
+            finish(false);
+        } finally { playback.stop("fixture ended"); }
+    });
+
+    test("a genuinely new click starts Play again after its prior lease has expired", () => {
+        const nextId = "0f843ad4-32ea-4fdc-a8d5-60695a3140f0";
+        const hold = {};
+        let now = 1001;
+        let steps = 0;
+        const ended: string[] = [];
+        const playback = new MouseEyesPlayback(line => ended.push(line), () => now, () => now);
+        const bind = () => ({ hold, startedAt: 1000, isCurrent: () => true,
+            step: async () => { steps++; return false; },
+        });
+        try {
+            playback.receive(packet("next", now), bind);
+            now += EYES_PLAYBACK_LEASE_MS;
+            playback.receive(packet("renew", now), bind);
+            assert.deepStrictEqual(ended, ["Eyes play started: razer next.", "Eyes play stopped: lease ended."]);
+            assert.strictEqual(steps, 1, "renew cannot revive the lease");
+            playback.receive(packet("next", now, "razer", nextId), bind);
+            assert.strictEqual(steps, 2);
         } finally { playback.stop("fixture ended"); }
     });
 });

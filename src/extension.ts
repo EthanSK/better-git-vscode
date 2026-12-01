@@ -2019,6 +2019,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             && (queuedNavigationOperations !== 0 || stageHoldSelections.get(source)?.request === request)
             && generation === changeNavigationGeneration;
         return {
+            hold: request,
             startedAt: request.startedAtMs,
             isCurrent,
             // Ethan's wheel click is “almost like clicking play.” Run the same Eyes step as
