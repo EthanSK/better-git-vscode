@@ -4,6 +4,12 @@ The recurring live failure had two distinct signatures. Five fresh Razer clicks 
 
 Each genuine middle click gets a fresh ID when both apps support the click capability. The extension uses the exact current hold, takes the new direction on the next step of its existing loop, and rejects older click IDs. A new click can also start after the last lease ended. The Mini passed real VS Code reversal and restart in one hold, and release still stopped movement and did not stage the unfinished preview. Six focused Mini cases and 281 non-GUI tests passed.
 
+Agentic Mouse must remember the newest wheel direction before coalescing navigation. A wheel tick processed after the click timestamp but before click admission can still supply the direction if it belongs to the same active hold. Keep the click's original freshness limit. A routine refresh of a still-watched VS Code host must keep its existing proof available. A receipt or real host change still invalidates it.
+
+The Marketplace verifier qualified 1.4.1 and byte-matched VSIX SHA-256 `53681d9161fb1a6b8eaeee2d9341aaa81eabc43194798cb41542698698a3c92f`. The working VS Code window restarted extensions and activated this payload at 16:02:34 UTC. An unversioned Gallery installation of the same payload restored Gallery source and automatic updates without a pin. All ten installed files matched and the live host advertised `continuous-eyes-review-click-v2`.
+
+## 2026-12-01 — Wheel-click Play shares the Eyes repeat step
+
 Ethan asked to scroll once during a side-button hold, then click the wheel like Play. Keyboard repeat already receives OS key events, but keyboard Eyes and wheel Eyes share one navigation step. Play keeps the current mouse hold and runs that step at the keyboard cadence, with one step in flight and no movement queued behind it. Native release still owns staging and Undo. Reaching the worktree edge completes the normal final-file ratchet and stops playback.
 
 The running host advertises Play independently of ordinary Eyes support. The short lease binds one session and source to the active hold. A delayed start cannot bind to another hold, and renewal cannot restart a stopped session. The Mini drove both mouse sources, the real VS Code URI handler, both worktree edges, release during repeated hunk movement, and exact staging and Undo in disposable fixtures. The 279 non-GUI tests also passed.
