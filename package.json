@@ -2,7 +2,7 @@
   "name": "better-git-vscode",
   "displayName": "Better Git VS Code",
   "description": "Fast, keyboard-driven Git change review in VS Code.",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "icon": "src/icon.png",
   "engines": {
     "vscode": "^1.83.0"
@@ -922,8 +922,8 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
-        "key": "alt+cmd+shift+f13",
-        "mac": "alt+cmd+shift+f13",
+        "key": "ctrl+alt+f13",
+        "mac": "ctrl+alt+f13",
         "args": {
           "source": "razer",
           "direction": "next",
@@ -932,8 +932,8 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
-        "key": "alt+cmd+shift+f13",
-        "mac": "alt+cmd+shift+f13",
+        "key": "ctrl+alt+f13",
+        "mac": "ctrl+alt+f13",
         "args": {
           "source": "razer",
           "direction": "next",
@@ -944,8 +944,8 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
-        "key": "alt+cmd+shift+f13",
-        "mac": "alt+cmd+shift+f13",
+        "key": "ctrl+alt+f13",
+        "mac": "ctrl+alt+f13",
         "args": {
           "source": "razer",
           "direction": "next",
@@ -956,8 +956,8 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
-        "key": "alt+cmd+shift+f13",
-        "mac": "alt+cmd+shift+f13",
+        "key": "ctrl+alt+f13",
+        "mac": "ctrl+alt+f13",
         "args": {
           "source": "razer",
           "direction": "next",
@@ -968,8 +968,8 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
-        "key": "alt+cmd+shift+f13",
-        "mac": "alt+cmd+shift+f13",
+        "key": "ctrl+alt+f13",
+        "mac": "ctrl+alt+f13",
         "args": {
           "source": "razer",
           "direction": "next",
@@ -980,8 +980,8 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
-        "key": "alt+cmd+shift+f17",
-        "mac": "alt+cmd+shift+f17",
+        "key": "ctrl+alt+f17",
+        "mac": "ctrl+alt+f17",
         "args": {
           "source": "razer",
           "direction": "previous",
@@ -990,8 +990,8 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
-        "key": "alt+cmd+shift+f17",
-        "mac": "alt+cmd+shift+f17",
+        "key": "ctrl+alt+f17",
+        "mac": "ctrl+alt+f17",
         "args": {
           "source": "razer",
           "direction": "previous",
@@ -1002,8 +1002,8 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
-        "key": "alt+cmd+shift+f17",
-        "mac": "alt+cmd+shift+f17",
+        "key": "ctrl+alt+f17",
+        "mac": "ctrl+alt+f17",
         "args": {
           "source": "razer",
           "direction": "previous",
@@ -1014,8 +1014,8 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
-        "key": "alt+cmd+shift+f17",
-        "mac": "alt+cmd+shift+f17",
+        "key": "ctrl+alt+f17",
+        "mac": "ctrl+alt+f17",
         "args": {
           "source": "razer",
           "direction": "previous",
@@ -1026,8 +1026,8 @@
       },
       {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
-        "key": "alt+cmd+shift+f17",
-        "mac": "alt+cmd+shift+f17",
+        "key": "ctrl+alt+f17",
+        "mac": "ctrl+alt+f17",
         "args": {
           "source": "razer",
           "direction": "previous",

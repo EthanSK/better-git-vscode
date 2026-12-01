@@ -7,7 +7,7 @@ import * as path from "path";
 import { promisify } from "util";
 
 const executeFile = promisify(execFile);
-export const ATOMIC_EYES_BEGIN_CAPABILITY = "atomic-default-eyes-begin-v1";
+export const ATOMIC_EYES_BEGIN_CAPABILITY = "atomic-default-eyes-begin-v2";
 export interface ReviewHostCapability {
     schemaVersion: 1;
     extensionVersion: string;
@@ -83,7 +83,8 @@ export const createReviewHostCapability = (options: {
                 if (receipt && typeof receipt === "object" && "schemaVersion" in receipt && receipt.schemaVersion === 1
                     && "hostPid" in receipt && receipt.hostPid === pid && "activationId" in receipt && typeof receipt.activationId === "string"
                     && `${pid}-${receipt.activationId}.json` === name && "capabilities" in receipt
-                    && Array.isArray(receipt.capabilities) && receipt.capabilities.includes(ATOMIC_EYES_BEGIN_CAPABILITY)) {
+                    && Array.isArray(receipt.capabilities) && receipt.capabilities.some(capability =>
+                        capability === ATOMIC_EYES_BEGIN_CAPABILITY || capability === "atomic-default-eyes-begin-v1")) {
                     await fs.unlink(candidate);
                 }
             } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") { report(error); } }

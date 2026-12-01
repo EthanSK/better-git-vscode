@@ -1,3 +1,9 @@
+## 2026-12-01 — Razer Eyes entry overlapped the recorder shortcut
+
+Razer's Option–Command–Shift review shortcut shared the three modifiers of Agent Flow's secondary recording shortcut. Three real Razer review presses coincided with a recorder dispatch before Better Git logged its begin. The shortcut collision did not move the recording action from the lower top button to the side grid.
+
+Use Control–Option–F17/F13 for Razer side 5/8. Preserve both directions, all five Source Control ordering cases, and the existing hold behavior. Advertise the new host capability only from the matching running extension. A mouse build that cannot prove the new wire uses its prior navigation and hold preview. This keeps a staged install or an old host from swallowing the first press.
+
 ## 2026-11-30 — Held Eyes review can wrap before the visible-editor list catches up
 
 Ethan's playlist model trace showed four real forward wraps from line 677 to line 1. The held review deferred file advance each time because the diff's editor was absent from VS Code's visible-editor list. The cursor was already at the top, so the following scroll resumed the same file. The releases in the trace staged zero files.
