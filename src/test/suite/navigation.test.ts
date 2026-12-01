@@ -4224,11 +4224,16 @@ suite('SCM change navigation E2E', () => {
 	test('Eyes Play uses new clicks while moving and after expiry in the same hold', async () => {
 		const source = 'razer';
 		const file = 'eyes_play_again.txt';
-		write(file, lines(500, 'Eyes Play again'));
+		const startLine = 2000;
+		// Leave room in both directions so the test expires the lease before reaching a worktree edge.
+		write(file, lines(2 * startLine, 'Eyes Play again'));
 		await refreshUntil(() => isUntracked(file), 'long untracked Eyes Play file');
-		await openPlainAt(file, 0);
+		const point = new vscode.Position(startLine, 0);
+		const range = new vscode.Range(point, point);
+		const editor = await vscode.window.showTextDocument(wsUri(file), { preview: false, selection: range });
+		editor.revealRange(range, vscode.TextEditorRevealType.InCenter);
+		await poll(() => editor.selection.active.line === startLine && lineIsVisible(editor, startLine), 'centered Eyes Play caret');
 		await focusIsolatedTestWindow();
-		const editor = visibleEditorFor(wsUri(file))!;
 		const config = vscode.workspace.getConfiguration('better-git-vscode');
 		const previousLogging = config.inspect<boolean>('debugLogging')?.globalValue;
 		const previousNavigate = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
@@ -4248,14 +4253,16 @@ suite('SCM change navigation E2E', () => {
 			await sleep(4);
 			await send('next', first);
 			renew = setInterval(() => { void send('renew', first); }, 250);
-			const furthest = await poll(() => editor.selection.active.line >= 100 && editor.selection.active.line, 'several forward steps');
+			const furthest = await poll(() => editor.selection.active.line >= startLine + 100 && editor.selection.active.line, 'several forward steps');
 			clearInterval(renew);
 			await send('previous', reverse);
 			await send('stop', first);
 			await poll(() => editor.selection.active.line < furthest, 'new click to reverse the active loop');
 			assert.strictEqual(extensionApi.getMouseDebugTrace().filter(line => line.startsWith('Eyes play started:')).length, 1);
 			await poll(() => extensionApi.getMouseDebugTrace().some(line => line === 'Eyes play stopped: lease ended.'),
-				'receiver lease to end while the physical hold remains active');
+				'receiver lease to end while the physical hold remains active').catch(error => {
+				throw new Error(`${String(error)}\n${extensionApi.getMouseDebugTrace().slice(-16).join('\n')}`);
+			});
 			const pausedAt = editor.selection.active.line;
 			await send('next', restart);
 			await poll(() => editor.selection.active.line > pausedAt + 5, 'new click to start again without releasing the side button');

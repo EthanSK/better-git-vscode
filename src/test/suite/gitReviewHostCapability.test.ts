@@ -1,5 +1,6 @@
 // Non-GUI checks for real process-bound capability receipts and activation/disposal races; run with npm test.
 import * as assert from "assert";
+import { execFileSync } from "child_process";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -64,6 +65,44 @@ suite("Review host capability", () => {
     test("disposal during process collection never publishes a late receipt", async function () {
         if (process.platform === "win32") { this.skip(); }
         const lease = publish(); await lease.dispose(); await lease.ready;
+        assert.deepStrictEqual(await fs.readdir(directory), []);
+    });
+    test("a startup subprocess timeout recovers and publishes actual process identities", async function () {
+        if (process.platform === "win32") { this.skip(); }
+        let attempts = 0;
+        const lease = createReviewHostCapability({
+            directory, extensionVersion: "1.4.2", codePid: String(process.ppid), log: message => assert.fail(message),
+            readStarts: async (hostPid, codePid) => {
+                if (++attempts === 1) { throw Object.assign(new Error("ps timed out"), { killed: true, signal: "SIGTERM" }); }
+                const stdout = execFileSync("/bin/ps", ["-p", `${hostPid},${codePid}`, "-o", "pid=,lstart="], {
+                    encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+                });
+                return parseProcessStartTimes(stdout, [hostPid, codePid]);
+            },
+        });
+        try {
+            await lease.ready;
+            const files = await fs.readdir(directory);
+            assert.strictEqual(attempts, 2);
+            assert.strictEqual(files.length, 1);
+            const receipt: ReviewHostCapability = JSON.parse(await fs.readFile(path.join(directory, files[0]), "utf8"));
+            assert.strictEqual(receipt.hostPid, process.pid);
+            assert.strictEqual(receipt.codePid, process.ppid);
+            assert.ok(receipt.capabilities.includes(CONTINUOUS_EYES_CLICK_CAPABILITY));
+        } finally { await lease.dispose(); }
+    });
+    test("retiring a timed-out activation cancels its pending startup retry", async () => {
+        let attempts = 0;
+        const lease = createReviewHostCapability({
+            directory, extensionVersion: "1.4.2", codePid: String(process.ppid), log: message => assert.fail(message),
+            readStarts: async () => {
+                attempts++;
+                throw Object.assign(new Error("ps temporarily unavailable"), { code: "EAGAIN" });
+            },
+        });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await lease.dispose();
+        assert.strictEqual(attempts, 1);
         assert.deepStrictEqual(await fs.readdir(directory), []);
     });
     test("prunes a killed host's receipt while preserving a live host's unrelated activation", async function () {

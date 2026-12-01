@@ -4,10 +4,12 @@ import { execFile } from "child_process";
 import { randomUUID } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
+import { setTimeout as wait } from "timers/promises";
 import { promisify } from "util";
 import { CONTINUOUS_EYES_CLICK_CAPABILITY, CONTINUOUS_EYES_REVIEW_CAPABILITY } from "./mouseEyesPlayback";
 
 const executeFile = promisify(execFile);
+const processProbeRetryDelaysMs = [250, 1000] as const;
 export const ATOMIC_EYES_BEGIN_CAPABILITY = "atomic-default-eyes-begin-v2";
 export interface ReviewHostCapability {
     schemaVersion: 1;
@@ -34,23 +36,42 @@ export const parseProcessStartTimes = (output: string, expectedPids: readonly nu
     return result;
 };
 
-const readProcessStartTimes = async (hostPid: number, codePid: number): Promise<Map<number, string>> => {
+const readProcessStartTimes = async (hostPid: number, codePid: number, signal: AbortSignal): Promise<Map<number, string>> => {
     const { stdout } = await executeFile("/bin/ps", ["-p", `${hostPid},${codePid}`, "-o", "pid=,lstart="], {
-        encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, maxBuffer: 16 * 1024, timeout: 2000,
-    }); // One bounded background query per activation, never on a navigation/hold input path.
+        encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, maxBuffer: 16 * 1024, timeout: 2000, signal,
+    });
     return parseProcessStartTimes(stdout, [hostPid, codePid]);
 };
 
 export const createReviewHostCapability = (options: {
     directory: string; extensionVersion: string; codePid: string | undefined; log: (message: string) => void;
+    readStarts?: typeof readProcessStartTimes;
 }): { ready: Promise<void>; dispose: () => Promise<void> } => {
     const hostPid = process.pid;
     const activationId = randomUUID();
     const receiptPath = path.join(options.directory, `${hostPid}-${activationId}.json`);
     const temporaryPath = `${receiptPath}.tmp`;
+    const processProbe = new AbortController();
+    const readStarts = options.readStarts ?? readProcessStartTimes;
     let disposed = false;
     const report = (error: unknown): void => {
         try { options.log(`Review host capability unavailable: ${String(error)}`); } catch { /* Diagnostics cannot affect activation. */ }
+    };
+    const readActivationStartTimes = async (codePid: number): Promise<Map<number, string>> => {
+        for (const delayMs of processProbeRetryDelaysMs) {
+            try {
+                return await readStarts(hostPid, codePid, processProbe.signal);
+            } catch (error) {
+                const failure = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
+                const timedOut = failure.killed && failure.signal === "SIGTERM";
+                const transient = timedOut || failure.code === "EAGAIN" || failure.code === "EINTR" || failure.code === "ETIMEDOUT";
+                if (!transient || disposed) { throw error; }
+                // VS Code can briefly overload a process probe while restarting extensions. Recover
+                // on this startup path only; mouse input never waits on a probe or changes its deadline.
+                await wait(delayMs, undefined, { signal: processProbe.signal });
+            }
+        }
+        return readStarts(hostPid, codePid, processProbe.signal);
     };
     const retire = async (): Promise<void> => {
         try {
@@ -95,7 +116,7 @@ export const createReviewHostCapability = (options: {
         if (!options.codePid || !/^[1-9]\d{0,9}$/.test(options.codePid)) { throw new Error("Missing Code process identity."); }
         const codePid = Number(options.codePid);
         if (codePid > 0x7fffffff || codePid === hostPid) { throw new Error("Invalid Code process identity."); }
-        const starts = await readProcessStartTimes(hostPid, codePid);
+        const starts = await readActivationStartTimes(codePid);
         if (disposed) { return; }
         const hostStartTime = starts.get(hostPid), codeStartTime = starts.get(codePid);
         if (!hostStartTime || !codeStartTime) { throw new Error("Missing process start identity."); }
@@ -110,6 +131,7 @@ export const createReviewHostCapability = (options: {
         if (!disposed) { await fs.rename(temporaryPath, receiptPath); }
         if (disposed) { await retire(); }
         else { await pruneClosedReceipts(); } // Publish first; cleanup never delays the consumer seeing readiness.
-    })().catch(report).finally(async () => { await fs.rm(temporaryPath, { force: true }).catch(report); });
-    return { ready, dispose: async () => { disposed = true; await ready; await retire(); } };
+    })().catch(error => { if (!disposed) { report(error); } })
+        .finally(async () => { await fs.rm(temporaryPath, { force: true }).catch(report); });
+    return { ready, dispose: async () => { disposed = true; processProbe.abort(); await ready; await retire(); } };
 };

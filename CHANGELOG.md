@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.4.2
+
+- Recover Eyes review when a busy VS Code startup temporarily blocks the check that lets Agentic Mouse connect.
+
 ## 1.4.1
 
 - Start Eyes Play again with a fresh wheel click if it stopped during the same hold. With the matching Agentic Mouse update, a click during Play uses the latest scroll direction for the next step.
