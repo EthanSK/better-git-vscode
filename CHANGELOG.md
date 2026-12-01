@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.4.0
+
+- With the matching Agentic Mouse update, hold Next or Previous, scroll in Eyes review, then click the wheel to keep reviewing in that direction. Release the side button to stop and stage the marked files with one Undo.
+
 ## 1.3.1
 
 - Keep Eyes review moving to the adjacent file when VS Code wraps the current diff and briefly loses track of its editor.

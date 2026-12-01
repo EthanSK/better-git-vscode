@@ -45,6 +45,7 @@ import { MouseHoldChordState, registerMouseShortRelease, resolveAdjacentMouseCho
 import { KeyboardStageRepeatGuard, parseKeyboardStageArgs } from "./keyboardStageRepeatGuard";
 import { KeyboardReviewGesture, KeyboardReviewMode, ReviewKeyState } from "./keyboardReviewGesture";
 import { KeyboardNavigationRepeat } from "./keyboardNavigationRepeat";
+import { MouseEyesPlayback, parseMouseEyesPlaybackUri } from "./mouseEyesPlayback";
 import { MacReviewKeyMonitor } from "./macReviewKeyMonitor";
 import {
     decideKeyboardReviewBegin,
@@ -207,6 +208,7 @@ type MouseReviewSource = PointerReviewSource | "keyboard";
 // F16 chord uses this input-order fact to distinguish a quick Undo chord from a ready-hold cancel even if
 // navigation is busy. See mouseHoldChord.ts for the shared decision rule.
 type MouseHoldRequest = MouseHoldChordState & {
+    startedAtMs: number;
     scmOrder?: ScmReviewOrder;
     releaseQueued?: boolean;
     excludePreviewOnRelease?: boolean;
@@ -235,7 +237,8 @@ let adjustStageHoldSelectionRequest: (
 let navigateStageHoldPreviewRequest: (
     source: MouseReviewSource, direction: "next" | "previous",
     // Keyboard review only: run in place of an ignored step so the press is kept as ordinary navigation.
-    inactive?: (check: NavigationCheckpoint) => Promise<void>, fastWheel?: boolean
+    inactive?: (check: NavigationCheckpoint) => Promise<void>, fastWheel?: boolean,
+    playback?: { stillPlaying: () => boolean; atWorktreeEdge: () => void }
 ) => Promise<void> = async () => undefined;
 let takeStageHoldSelectionRequest: (
     source: MouseReviewSource, request: MouseHoldRequest
@@ -1698,11 +1701,18 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             }
         }
     };
+    const eyesPlayback = new MouseEyesPlayback(mouseDebug);
+    context.subscriptions.push({ dispose: () => eyesPlayback.stop("extension stopped") });
     const reviewUriHandler = {
         async handleUri(uri: vscode.Uri) {
             if(uri.path.startsWith("/wand-review/")){
                 wandReviewQueue=wandReviewQueue.then(()=>handleWandReview(uri)).catch(error=>{mouseDebug(`Magic Wand review failed: ${String(error)}`);return cancelWandReview();});
                 return wandReviewQueue;
+            }
+            if (uri.path.startsWith("/mouse-stage-preview-play/")) {
+                const packet = parseMouseEyesPlaybackUri(uri.path, uri.query);
+                if (packet && !vscode.env.remoteName) { eyesPlayback.receive(packet, () => bindEyesPlayback(packet.source)); }
+                return;
             }
             const modeMatch = /^\/mouse-stage-preview-mode\/(on|off)$/.exec(uri.path);
             if (modeMatch) {
@@ -1999,6 +2009,32 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     const stageHoldSelections = new Map<MouseReviewSource, ActiveMouseStageSelection>();
     const releasedStageSelections = new WeakMap<MouseHoldRequest, ActiveMouseStageSelection>();
     let stagePreviewMode: { source: MouseReviewSource; request: MouseHoldRequest } | undefined;
+    const bindEyesPlayback = (source: "corsair" | "razer") => {
+        const request = mouseHoldRequests.get(source);
+        if (!request?.stageReadyRequested || !request.active || request.releaseQueued) { return undefined; }
+        observeNavigationTab();
+        const generation = changeNavigationGeneration;
+        const isCurrent = () => request === latestMouseHoldRequest && request.active && !request.releaseQueued
+            && stagePreviewMode?.request === request && vscode.window.state.focused && !openingReviewRoot
+            && (queuedNavigationOperations !== 0 || stageHoldSelections.get(source)?.request === request)
+            && generation === changeNavigationGeneration;
+        return {
+            startedAt: request.startedAtMs,
+            isCurrent,
+            // Ethan's wheel click is “almost like clicking play.” Run the same Eyes step as
+            // Option+Next/Previous in keyboard Eyes, with this side button retaining staging ownership.
+            // — GPT-6.2 Sol
+            async step(direction: "next" | "previous", stillPlaying: () => boolean): Promise<boolean> {
+                if (queuedNavigationOperations !== 0) { await changeNavigationTail; }
+                if (!stillPlaying() || queuedNavigationOperations !== 0) { return false; }
+                let reachedEdge = false;
+                await navigateStageHoldPreviewRequest(source, direction, undefined, false, {
+                    stillPlaying, atWorktreeEdge: () => { reachedEdge = true; },
+                });
+                return reachedEdge;
+            },
+        };
+    };
     const selectionUris = (selection: ActiveMouseStageSelection | undefined): vscode.Uri[] =>
         selection ? selectedMouseStageItems(selection).map(change => change.uri) : [];
     const activeStageSelection = (source: MouseReviewSource, request: MouseHoldRequest): ActiveMouseStageSelection | undefined =>
@@ -2069,6 +2105,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         if (affected.length) { reviewDecoEmitter.fire(affected); }
     };
     const clearStageHoldFeedback = (source?: MouseReviewSource) => {
+        eyesPlayback.stop("review hold ended", source);
         // Ordinary navigation clears hold feedback too. Do not cancel its still-loading presentation
         // on each hunk press; only an actual held batch owns this cancellation.
         if (lookaheadRequest) { scmLookahead.cancel(); }
@@ -2148,6 +2185,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             repaintStagePreviewMode(previous ? stageHoldSelections.get(previous.source) : undefined);
             repaintStagePreviewMode(stageHoldSelections.get(source));
         } else if (stagePreviewMode?.source === source && stagePreviewMode.request === request) {
+            eyesPlayback.stop("Eyes mode ended", source);
             stagePreviewMode.request.eyesWheel = undefined;
             const selection = stageHoldSelections.get(source);
             stagePreviewMode = undefined;
@@ -2214,7 +2252,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             mouseDebug(`${mouseSourceLabel(source)} stage selection moved ${direction}; ${after.length} ${after.length === 1 ? "file" : "files"} selected${preview ? `, previewing ${path.basename(preview.uri.fsPath)}` : ""}.`);
         });
     };
-    navigateStageHoldPreviewRequest = (source, direction, inactive, fastWheel = false) => {
+    navigateStageHoldPreviewRequest = (source, direction, inactive, fastWheel = false, playback) => {
         // Admit at input arrival. A normal release may arrive before these queued ratchets execute; they
         // still belong before that release and must finish before it snapshots the files to stage.
         const request = mouseHoldRequests.get(source);
@@ -2223,6 +2261,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             return inactive ? serializeChangeNavigation(inactive) : Promise.resolve();
         }
         return serializeChangeNavigation(async check => {
+            if (playback && !playback.stillPlaying()) { return; }
             const origin = mouseNavigationOrigins.get(source);
             const selection = activeStageSelection(source, request);
             if (!vscode.window.state.focused) {
@@ -2294,6 +2333,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                     // worktree boundary retain the review position instead.
                     await restoreMouseReviewView({ ...origin, change: selection.items[currentIndex], view: preWheelView },
                         boundaryCheck, wrappedHere ? wrappedEditor : undefined);
+                    playback?.atWorktreeEdge();
                 }
                 const count = selectionUris(nextSelection).length;
                 mouseDebug(`${mouseSourceLabel(source)} stage preview marked ${count} ${count === 1 ? "file" : "files"}; ${plan.target ? `previewing ${path.basename(plan.target.uri.fsPath)}` : "end of this worktree"}. Release will stage.`);
@@ -3117,7 +3157,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     // Publish only after this real host registered its commands. Agentic Mouse verifies EVERY live host
     // against these process-bound receipts; installed extension files alone cannot prove readiness.
     // Test/Development hosts never advertise into the normal profile. This background write never gates input.
-    if (process.platform === "darwin" && context.extensionMode === vscode.ExtensionMode.Production) {
+    if (process.platform === "darwin" && !vscode.env.remoteName && context.extensionMode === vscode.ExtensionMode.Production) {
         const capability = createReviewHostCapability({
             directory: path.join(homedir(), "Library", "Application Support", "BetterGit", "active-hosts"),
             extensionVersion: context.extension.packageJSON.version, codePid: process.env.VSCODE_PID,
@@ -6212,7 +6252,7 @@ const navigateWithMouseOrigin = (
     // keyboard review only ever pass mouse sources or undefined here).
     if (source !== "keyboard" && retireKeyboardReviewRequest("other navigation began")) { clearStageHoldFeedbackRequest("keyboard"); }
     const holdRequest: MouseHoldRequest | undefined = held && isReviewHoldSource(source)
-        ? { active: true, navigateOnButtonDown, scmOrder }
+        ? { active: true, navigateOnButtonDown, scmOrder, startedAtMs: Date.now() }
         : undefined;
     latestMouseHoldRequest = holdRequest;
     if (isReviewHoldSource(source)) {

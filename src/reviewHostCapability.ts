@@ -5,6 +5,7 @@ import { randomUUID } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { promisify } from "util";
+import { CONTINUOUS_EYES_REVIEW_CAPABILITY } from "./mouseEyesPlayback";
 
 const executeFile = promisify(execFile);
 export const ATOMIC_EYES_BEGIN_CAPABILITY = "atomic-default-eyes-begin-v2";
@@ -99,7 +100,8 @@ export const createReviewHostCapability = (options: {
         const hostStartTime = starts.get(hostPid), codeStartTime = starts.get(codePid);
         if (!hostStartTime || !codeStartTime) { throw new Error("Missing process start identity."); }
         const receipt: ReviewHostCapability = {
-            schemaVersion: 1, extensionVersion: options.extensionVersion, capabilities: [ATOMIC_EYES_BEGIN_CAPABILITY],
+            schemaVersion: 1, extensionVersion: options.extensionVersion,
+            capabilities: [ATOMIC_EYES_BEGIN_CAPABILITY, CONTINUOUS_EYES_REVIEW_CAPABILITY],
             activationId, hostPid, hostStartTime, codePid, codeStartTime,
         };
         await fs.mkdir(options.directory, { recursive: true, mode: 0o700 });

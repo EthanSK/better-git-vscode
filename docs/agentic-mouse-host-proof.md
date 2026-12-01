@@ -11,3 +11,9 @@ The companion refreshes from directory, process and session events, coalescing w
 Each producer removes only its unique receipt on disposal. A new activation also prunes up to 128 recognized receipts whose host PIDs have exited, after publishing its own readiness. It preserves live hosts, malformed/unrelated files, other owners and unknown process errors. This bounds crash cleanup work without periodic jobs; receivers never rewrite producer receipts.
 
 Legacy bindings, the entered VS Code page and wand remain separate. For a hold that selected the new begin binding, the companion's startup hint carries `initial=1` and is ignored by Better Git. A legacy hold keeps its unmarked startup hint. Explicit in-hold toggles retain their existing transport; this contract does not claim broader stale-toggle or pre-readiness-toggle behavior has changed.
+
+## Eyes Play
+
+A wheel click after a held Eyes scroll asks Better Git to keep reviewing in that direction. Both mouse sources use the existing nonactivating VS Code URI bridge and the running-host `continuous-eyes-review-v1` capability. The wire parser and lease settings live in [mouseEyesPlayback.ts](../src/mouseEyesPlayback.ts).
+
+The start packet binds to the exact current focused, stage-ready Eyes hold. Renewal keeps playback alive on the same hold and never starts it. The side button still finishes the current review and owns its staging and Undo. The extension stops scheduling work at release, cancellation, a changed review owner or the worktree edge. Preview movement goes through the same Eyes step as keyboard review, one step at a time with the same after-step glance interval.

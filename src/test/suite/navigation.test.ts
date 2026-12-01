@@ -4135,6 +4135,92 @@ suite('SCM change navigation E2E', () => {
 		}
 	});
 
+	for (const [source, direction] of [['razer', 'next'], ['corsair', 'previous']] as const) {
+		test(`Eyes Play crosses changed files and stops at the worktree edge (${source} ${direction})`, async () => {
+			const config = vscode.workspace.getConfiguration('better-git-vscode');
+			const oldLogging = config.inspect<boolean>('debugLogging')?.globalValue;
+			await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+			await config.update('debugLogging', true, vscode.ConfigurationTarget.Global);
+			let renew: ReturnType<typeof setInterval> | undefined;
+			try {
+				const files = ['committed/mod_a.txt', 'committed/mod_d.txt'];
+				for (const [file, stem] of [[files[0], 'mod_a'], [files[1], 'mod_d']]) {
+					const content = lines(40, stem).split('\n');
+					content[4] += ' first change';
+					content[24] += ' second change';
+					write(file, content.join('\n') + '\n');
+				}
+				await refreshUntil(() => files.every(file => inWorkingTree(file, 5)), 'two Eyes Play files');
+				const movingForward = direction === 'next';
+				const first = files[movingForward ? 0 : 1], last = files[movingForward ? 1 : 0];
+				await openWorkingDiffAt(first, movingForward ? 4 : 24);
+				await focusIsolatedTestWindow();
+				await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold',
+					{ source, direction, initialMode: 'changes' });
+				await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+				assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(first)), '👀');
+				extensionApi.clearMouseDebugTrace();
+				const id = '8e25ab4a-0598-4c55-b174-abe907fa8fa4';
+				const packet = (action: string) => extensionApi.sampleReviewUri!(vscode.Uri.parse(
+					`vscode://ethansk.better-git-vscode/mouse-stage-preview-play/${action}?source=${source}&id=${id}&atMs=${Date.now()}`));
+				await sleep(4);
+				await packet(direction);
+				renew = setInterval(() => { void packet('renew'); }, 250);
+				await poll(() => activeTabPath() === wsUri(last).path, 'Eyes Play to cross the file');
+				assert.strictEqual(git('diff --cached --name-only'), '');
+				await poll(() => extensionApi.getMouseDebugTrace().some(line => line.includes('Eyes play stopped: worktree edge')),
+					'Eyes Play to stop at the worktree edge');
+				clearInterval(renew);
+				await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction });
+				assert.strictEqual(git('diff --cached --name-only'), files.join('\n'));
+				await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+				assert.strictEqual(git('diff --cached --name-only'), '');
+			} catch (error) {
+				console.error('Eyes Play trace:', extensionApi.getMouseDebugTrace());
+				throw error;
+			} finally {
+				clearInterval(renew);
+				await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', source);
+				await config.update('experimentalMouseHoldNavigateOnButtonDown', true, vscode.ConfigurationTarget.Global);
+				await config.update('debugLogging', oldLogging, vscode.ConfigurationTarget.Global);
+			}
+		});
+	}
+
+	test('Eyes Play release stops repeated hunk movement without staging the open preview', async () => {
+		const source = 'razer';
+		const file = 'eyes_play_release.txt';
+		write(file, lines(500, 'Eyes Play'));
+		await refreshUntil(() => isUntracked(file), 'long untracked Eyes Play file');
+		await openPlainAt(file, 0);
+		await focusIsolatedTestWindow();
+		const editor = visibleEditorFor(wsUri(file))!;
+		const config = vscode.workspace.getConfiguration('better-git-vscode');
+		const extensions = vscode.workspace.getConfiguration('extensions');
+		const previousHandlers = extensions.inspect<string[]>('confirmedUriHandlerExtensionIds')?.globalValue;
+		await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+		await extensions.update('confirmedUriHandlerExtensionIds', ['ethansk.better-git-vscode'], vscode.ConfigurationTarget.Global);
+		try {
+			await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold',
+				{ source, direction: 'next', initialMode: 'changes' });
+			await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+			await sleep(4);
+			await deliverMouseUri('mouse-stage-preview-play/next', source,
+				`source=${source}&id=6c258aba-a74a-4fd4-8753-c0fd847ff213&atMs=${Date.now()}`);
+			await poll(() => editor.selection.active.line > 5, 'Eyes Play to make multiple steps');
+			await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction: 'next' });
+			const released = editor.selection.active.line;
+			await sleep(800);
+			assert.strictEqual(editor.selection.active.line, released);
+			assert.strictEqual(activeTabPath(), wsUri(file).path);
+			assert.strictEqual(git('diff --cached --name-only'), '');
+		} finally {
+			await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', source);
+			await config.update('experimentalMouseHoldNavigateOnButtonDown', true, vscode.ConfigurationTarget.Global);
+			await extensions.update('confirmedUriHandlerExtensionIds', previousHandlers, vscode.ConfigurationTarget.Global);
+		}
+	});
+
 	test('held Razer preview wheel reviews hunks and previous files without staging before release', async () => {
 		const config = vscode.workspace.getConfiguration('better-git-vscode');
 		await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);

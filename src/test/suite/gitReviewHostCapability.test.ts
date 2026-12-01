@@ -4,6 +4,7 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { randomUUID } from "crypto";
+import { CONTINUOUS_EYES_REVIEW_CAPABILITY } from "../../mouseEyesPlayback";
 import { ATOMIC_EYES_BEGIN_CAPABILITY, createReviewHostCapability, parseProcessStartTimes, ReviewHostCapability } from "../../reviewHostCapability";
 
 suite("Review host capability", () => {
@@ -41,7 +42,7 @@ suite("Review host capability", () => {
             const receipt: ReviewHostCapability = JSON.parse(raw);
             assert.strictEqual(files[0], `${process.pid}-${receipt.activationId}.json`);
             assert.strictEqual(receipt.hostPid, process.pid); assert.strictEqual(receipt.codePid, process.ppid);
-            assert.deepStrictEqual(receipt.capabilities, [ATOMIC_EYES_BEGIN_CAPABILITY]);
+            assert.deepStrictEqual(receipt.capabilities, [ATOMIC_EYES_BEGIN_CAPABILITY, CONTINUOUS_EYES_REVIEW_CAPABILITY]);
             assert.deepStrictEqual(Object.keys(receipt).sort(), ["schemaVersion", "extensionVersion", "capabilities", "activationId", "hostPid", "hostStartTime", "codePid", "codeStartTime"].sort());
             assert.strictEqual((await fs.stat(receiptPath)).mode & 0o777, 0o600);
         } finally { await lease.dispose(); }

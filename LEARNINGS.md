@@ -1,3 +1,9 @@
+## 2026-12-01 — Wheel click plays the current Eyes direction
+
+Ethan asked to scroll once during a side-button hold, then click the wheel like Play. Keyboard repeat already receives OS key events, but keyboard Eyes and wheel Eyes share one navigation step. Play keeps the current mouse hold and runs that step at the keyboard cadence, with one step in flight and no movement queued behind it. Native release still owns staging and Undo. Reaching the worktree edge completes the normal final-file ratchet and stops playback.
+
+The running host advertises Play independently of ordinary Eyes support. The short lease binds one session and source to the active hold. A delayed start cannot bind to another hold, and renewal cannot restart a stopped session. The Mini drove both mouse sources, the real VS Code URI handler, both worktree edges, release during repeated hunk movement, and exact staging and Undo in disposable fixtures. The 279 non-GUI tests also passed.
+
 ## 2026-12-01 — Razer Eyes entry overlapped the recorder shortcut
 
 Razer's Option–Command–Shift review shortcut shared the three modifiers of Agent Flow's secondary recording shortcut. Three real Razer review presses coincided with a recorder dispatch before Better Git logged its begin. The shortcut collision did not move the recording action from the lower top button to the side grid.
