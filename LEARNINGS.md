@@ -8,6 +8,10 @@ The Mac Mini reproduced the old fixed five-line movement after fast wheel inputs
 
 An explicit Eyes boundary marks the last visible file as reviewed. On mouse release, enable the existing stage-and-advance selection only for that completed preview, using the actual wheel direction even when it differs from the held button. The same-worktree unstaged list supplies the nearest remaining file, including one on the opposite side of the completed range. Releases during an unfinished preview and release-on-app-switch retain their existing rules. The Mini reproduced the old behavior in both directions: Git staged the endpoint, but the active tab stayed on that file when another unstaged file was available.
 
+The combined candidate passed 34 isolated VS Code journeys on the Mac Mini, four playback timing checks in the same run and all 294 non-GUI checks. Both new terminal journeys revisited unstaged files on the other side, staged each exactly once and kept the final review in its worktree. A single Undo restored the most recent release. Agentic Mouse qualified the live 1.5.0 host after the working-window restart. Physical mouse input was not generated for the trial.
+
+The exact Marketplace verifier passed for 1.5.0 from source `5380869` and VSIX SHA-256 `18ad7ea56de32ba9c7d153c5d3e830cfa75f7932a2e6cfe876fd7b0e4fa89a07`. The unversioned Gallery install matched all ten package files and retained the Marketplace UUID and automatic updates with no version pin. Better Git activated in the same working window at 01:39:13 UTC. The restart restored the prior foreground app, and the working tab, Source Control view and VS Code chord cleanup were verified afterward.
+
 ## 2026-12-01 — Retry a transient Eyes host proof failure at startup
 
 After a working-window restart, 1.4.1 activated but its single `/bin/ps` identity query failed. The old host had retired its receipt, so Agentic Mouse correctly refused Play until another activation. Both PIDs remained alive and the same query later worked. No evidence in the old log distinguishes a timeout from another subprocess failure.
