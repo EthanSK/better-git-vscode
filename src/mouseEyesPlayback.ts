@@ -1,4 +1,5 @@
 // Own the short Agentic Mouse Play lease. The existing Eyes step still owns navigation and pending stage marks.
+import { EyesPlayPace, EyesPlayPaceResult } from "./eyesWheelPace";
 import { KEYBOARD_NAVIGATION_REPEAT_MS } from "./keyboardNavigationRepeat";
 
 export const CONTINUOUS_EYES_REVIEW_CAPABILITY = "continuous-eyes-review-v1";
@@ -13,7 +14,9 @@ interface PlaybackOwner {
     hold: object;
     startedAt: number;
     isCurrent(): boolean;
-    step(direction: PlaybackDirection, stillPlaying: () => boolean): Promise<boolean>;
+    // The just-delivered wheel pace for a fresh click at physical time `clickAt`. — Claude Opus 5.5
+    pace?(direction: PlaybackDirection, clickAt: number): EyesPlayPaceResult;
+    step(direction: PlaybackDirection, stillPlaying: () => boolean, fast: boolean): Promise<boolean>;
 }
 interface PlaybackRun {
     owner: PlaybackOwner;
@@ -21,6 +24,12 @@ interface PlaybackRun {
     direction: PlaybackDirection;
     lastPacketAt: number;
     expiresAt: number;
+    // Frozen when a fresh click arrives; renewals never retune it. Absent means today's default pace.
+    // `lastStepAt` and `settledAt` use the monotonic clock of the most recent actual step. — Claude Opus 5.5
+    pace?: EyesPlayPace;
+    lastStepAt: number;
+    settledAt?: number;
+    stepping: boolean;
 }
 
 export const parseMouseEyesPlaybackUri = (path: string, query: string): PlaybackPacket | undefined => {
@@ -79,6 +88,13 @@ export class MouseEyesPlayback {
             || (current && (current.owner.hold !== owner.hold || current.key === key
                 || !current.key.startsWith(`${packet.source}:`)))) { return; }
         this.lastClick.set(owner.hold, packet.at);
+        const estimate = owner.pace?.(packet.action, packet.at);
+        const pace = estimate?.pace;
+        // Continue from the wheel's last real step, not from the click, so the click does not add an extra
+        // quick step. Its wall time is never treated as future: the first step waits at most one interval.
+        // — Claude Opus 5.5
+        const anchor = pace?.anchorAt === undefined ? undefined
+            : now - Math.max(0, this.wallNow() - pace.anchorAt);
         if (current) {
             // Mouse acknowledged a repeat click without sending it after the receiver stopped.
             // Every fresh click gets a new ID. While Play is moving, transfer it in place
@@ -89,13 +105,22 @@ export class MouseEyesPlayback {
             current.direction = packet.action;
             current.lastPacketAt = packet.at;
             current.expiresAt = now + remaining;
+            // The fresh click also brings its own frozen pace. A waiting loop is rescheduled from its most
+            // recent actual step, so it is never stuck behind a slower old pace; an in-flight step keeps
+            // running alone and the new pace applies when it settles. — Claude Opus 5.5
+            current.pace = pace;
+            if (anchor !== undefined) { current.lastStepAt = Math.max(current.lastStepAt, anchor); }
             this.log(`Eyes play continued: ${packet.source} ${current.direction}.`);
+            this.logPace(estimate);
+            if (!current.stepping && this.waiting !== undefined) { this.schedule(current); }
             return;
         }
-        const run = { key, owner, direction: packet.action, lastPacketAt: packet.at, expiresAt: now + remaining };
+        const run: PlaybackRun = { key, owner, direction: packet.action, lastPacketAt: packet.at, expiresAt: now + remaining,
+            pace, lastStepAt: anchor ?? Number.NEGATIVE_INFINITY, stepping: false };
         this.active = run;
         this.log(`Eyes play started: ${packet.source} ${run.direction}.`);
-        void this.repeat(run);
+        this.logPace(estimate);
+        if (this.dueAt(run) > now) { this.schedule(run); } else { void this.repeat(run); }
     }
 
     stop(reason: string, source?: string): void {
@@ -123,18 +148,48 @@ export class MouseEyesPlayback {
         else { this.startsBlockedUntil = expires; }
     }
 
+    private logPace(estimate: EyesPlayPaceResult | undefined): void {
+        if (!estimate) { return; }
+        const pace = estimate.pace;
+        this.log(pace ? `Eyes play pace: every ${Math.round(pace.intervalMs)} ms, ${pace.fast ? "fast" : "precise"} steps from ${pace.samples} wheel steps.`
+            : `Eyes play pace: default, ${estimate.reason}.`);
+    }
+
+    private dueAt(run: PlaybackRun): number {
+        // Wheel pace: start-to-start from the most recent actual step, one step in flight, no backlog
+        // or catch-up. A step slower than the interval simply runs the next one when it settles.
+        // — Claude Opus 5.5; GPT-6.2 Sol
+        if (run.pace) { return run.lastStepAt + run.pace.intervalMs; }
+        // The same glance interval as held Option+Next/Previous, starting only after this step settles.
+        // The first unpaced step is already due, even if the clock advanced during click handling.
+        // Found and fixed by GPT-6.2 Sol.
+        return (run.settledAt ?? Number.NEGATIVE_INFINITY) + KEYBOARD_NAVIGATION_REPEAT_MS;
+    }
+
+    private schedule(run: PlaybackRun): void {
+        clearTimeout(this.waiting);
+        this.waiting = setTimeout(() => {
+            this.waiting = undefined;
+            void this.repeat(run);
+        }, Math.max(0, this.dueAt(run) - this.now()));
+    }
+
     private async repeat(run: PlaybackRun): Promise<void> {
         if (this.active !== run) { return; }
         const reason = this.endReason(run);
         if (reason) { this.stop(reason); return; }
+        run.stepping = true;
+        run.lastStepAt = this.now();
         try {
             const direction = run.direction;
-            const atWorktreeEdge = await run.owner.step(direction, () => this.isCurrent(run));
+            const atWorktreeEdge = await run.owner.step(direction, () => this.isCurrent(run), run.pace?.fast ?? false);
+            run.stepping = false;
+            run.settledAt = this.now();
             if (this.active !== run) { return; }
             if (atWorktreeEdge && direction === run.direction) { this.stop("worktree edge"); return; }
-            // The same glance interval as held Option+Next/Previous, starting only after this step settles.
-            this.waiting = setTimeout(() => { void this.repeat(run); }, KEYBOARD_NAVIGATION_REPEAT_MS);
+            this.schedule(run);
         } catch (error) {
+            run.stepping = false;
             if (this.active === run) { this.stop(String(error)); }
         }
     }

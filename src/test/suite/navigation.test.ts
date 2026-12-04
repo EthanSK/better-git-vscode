@@ -131,6 +131,7 @@ suite('SCM change navigation E2E', () => {
         sampleReviewUri?(uri: vscode.Uri): Promise<void>;
         sampleKeyboardReviewKeys?(state: {option:boolean;shift:boolean;navigation:boolean;usedShift:boolean;navigationKeys?:number}): void;
         whenKeyboardGestureSettled?(): Promise<void>;
+        whenReviewNavigationSettled?(): Promise<void>;
 	};
 	let baseSha: string; // the base commit every test resets to
 	let previousMouseHoldNavigateOnButtonDown: boolean | undefined;
@@ -3524,6 +3525,45 @@ suite('SCM change navigation E2E', () => {
 		}
 	}
 
+	for (const [source, holdDirection, wheelDirection] of [
+		['razer', 'next', 'next'], ['corsair', 'next', 'previous'],
+	] as const) {
+		test(`eyes terminal release continues through remaining unstaged files (${source} ${wheelDirection})`, async () => {
+			const config = vscode.workspace.getConfiguration('better-git-vscode');
+			const previous = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
+			await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+			const names = ['terminal_a.txt', 'terminal_b.txt', 'terminal_c.txt'];
+			const reviewOrder = wheelDirection === 'next' ? [...names].reverse() : names;
+			try {
+				for (const name of names) { write(name, name); }
+				await refreshUntil(() => names.every(isUntracked), 'three terminal review files');
+				await openPlainAt(reviewOrder[0], 0);
+				await focusIsolatedTestWindow();
+				for (const [index, name] of reviewOrder.entries()) {
+					await expectActiveTab(name);
+					await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold',
+						{ source, direction: holdDirection, initialMode: 'changes' });
+					await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+					assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(name)), '👀');
+					await vscode.commands.executeCommand('better-git-vscode.navigate-mouse-stage-preview', source, wheelDirection);
+					assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(name)), '💥💥', 'the edge approves the visible file');
+					await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction: holdDirection });
+					assert.deepStrictEqual(git('diff --cached --name-only').split('\n'), reviewOrder.slice(0, index + 1).sort());
+					await expectActiveTab(reviewOrder[index + 1] ?? name);
+				}
+				const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+				assert.ok(input instanceof vscode.TabInputTextDiff && input.modified.scheme === 'git',
+					'only an exhausted worktree stays on the staged view');
+				await extensionApi.whenStageTransactionsSettled();
+				await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+				assert.deepStrictEqual(git('diff --cached --name-only').split('\n'), reviewOrder.slice(0, -1).sort());
+			} finally {
+				await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-navigation-hold', source);
+				await config.update('experimentalMouseHoldNavigateOnButtonDown', previous, vscode.ConfigurationTarget.Global);
+			}
+		});
+	}
+
 	test('eyes terminal approval queued before mouse release is retained', async () => {
 		write('terminal_only.txt', 'only file');
 		await refreshUntil(() => isUntracked('terminal_only.txt'), 'single terminal file');
@@ -4218,6 +4258,58 @@ suite('SCM change navigation E2E', () => {
 			await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', source);
 			await config.update('experimentalMouseHoldNavigateOnButtonDown', true, vscode.ConfigurationTarget.Global);
 			await extensions.update('confirmedUriHandlerExtensionIds', previousHandlers, vscode.ConfigurationTarget.Global);
+		}
+	});
+
+	test('Eyes Play carries a recent wheel pace into the real editor and uses precise steps after a pause', async () => {
+		const source = 'corsair';
+		const file = 'eyes_play_wheel_pace.txt';
+		write(file, lines(1600, 'Eyes Play wheel pace'));
+		await refreshUntil(() => isUntracked(file), 'long Eyes Play wheel fixture');
+		const editor = await openPlainAt(file, 0);
+		await focusIsolatedTestWindow();
+		const sample = (route: string, query: string) => extensionApi.sampleReviewUri!(vscode.Uri.parse(
+			`vscode://ethansk.better-git-vscode/${route}?source=${source}&${query}`));
+		const play = (action: string, id: string, at = Date.now()) =>
+			sample(`mouse-stage-preview-play/${action}`, `id=${id}&atMs=${at}`);
+		const fastId = 'bcec24cb-1d2a-4018-bdf4-71ee8deb9337';
+		const pausedId = '7cb7d41b-7754-4385-91b3-2e0b56164b80';
+		const firstPlayMovement = async (id: string, at: number) => {
+			const origin = editor.selection.active.line;
+			let distance: number | undefined;
+			const subscription = vscode.window.onDidChangeTextEditorSelection(event => {
+				if (event.textEditor === editor && distance === undefined && event.selections[0].active.line > origin) {
+					distance = event.selections[0].active.line - origin;
+				}
+			});
+			try {
+				await play('next', id, at);
+				return await poll(() => distance, 'first real Eyes Play caret movement');
+			} finally {
+				await play('stop', id);
+				subscription.dispose();
+				await extensionApi.whenReviewNavigationSettled?.();
+			}
+		};
+		try {
+			await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold',
+				{ source, direction: 'next', initialMode: 'changes', navigateOnButtonDown: false });
+			await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+			await sleep(225);
+			const lastWheelAt = Date.now();
+			for (const at of [lastWheelAt - 180, lastWheelAt - 90, lastWheelAt]) {
+				await sample('mouse-stage-preview/next', `wheelAtMs=${at}`);
+			}
+			const preciseStep = vscode.workspace.getConfiguration('better-git-vscode').get('newFileNavLineJump', 5);
+			const fastStep = await firstPlayMovement(fastId, Math.min(Date.now(), lastWheelAt + 1));
+			assert.ok(fastStep > preciseStep, `recent fast wheel should keep paging: ${fastStep} vs ${preciseStep}`);
+			await sleep(950);
+			assert.strictEqual(await firstPlayMovement(pausedId, Date.now()), preciseStep,
+				'a later middle click still plays at the precise default');
+			await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction: 'next' });
+			assert.strictEqual(git('diff --cached --name-only'), '', 'Play and release leave the unfinished file unstaged');
+		} finally {
+			await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', source);
 		}
 	});
 

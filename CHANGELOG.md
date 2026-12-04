@@ -1,5 +1,10 @@
 # Change Log
 
+## 1.5.0
+
+- Click the middle mouse button just after scrolling in a held Eyes review to keep moving at that pace. Release the side button to stop.
+- Release after finishing the last file in an Eyes review to stage it and select another unstaged file in the same worktree, even if that file is above it.
+
 ## 1.4.2
 
 - Recover Eyes review when a busy VS Code startup temporarily blocks the check that lets Agentic Mouse connect.

@@ -269,7 +269,7 @@ suite("Mouse stage selection", () => {
         const finished = planMouseStagePreviewBoundary(last, 1, "next")!.selection;
         assert.deepStrictEqual(selectedMouseStageItems(finished, true), ["b"]);
         const grown = reconcileMouseStageSelection(finished, 1, "next", ["a", "b", "c"], same);
-        assert.strictEqual(grown.selection.reviewedEndpoint, 1);
+        assert.deepStrictEqual(grown.selection.reviewedEndpoint, { index: 1, direction: "next" });
         const onward = planMouseStagePreviewBoundary(grown.selection, grown.fromIndex, "next")!;
         assert.strictEqual(onward.target, "c");
         assert.deepStrictEqual(selectedMouseStageItems(onward.selection, true), ["b"]);
@@ -278,7 +278,7 @@ suite("Mouse stage selection", () => {
         const top = planMouseStagePreviewBoundary(first, 0, "previous")!.selection;
         const above = reconcileMouseStageSelection(top, 0, "previous", ["a", "b", "c"], same);
         assert.strictEqual(above.fromIndex, 1);
-        assert.strictEqual(above.selection.reviewedEndpoint, 1);
+        assert.deepStrictEqual(above.selection.reviewedEndpoint, { index: 1, direction: "previous" });
         assert.strictEqual(above.selection.items[above.selection.cursorIndex], "b");
     });
 });

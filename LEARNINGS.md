@@ -1,3 +1,13 @@
+## 2026-12-04 — Eyes Play continues at the pace of a recent scroll
+
+A fresh wheel click uses the recent same-direction physical timestamps delivered during its own Eyes hold. A click within 600 ms can latch the measured interval and the existing precise or fast page/visible-hunk step. Two detents can provide a pace, and later detents cannot set an earlier click's pace. A longer pause or insufficient input still starts precise Play immediately, then waits the original 50 ms after each settled step. Do not use a later clock read as the first step's deadline.
+
+Use the existing single Play loop and time each next start from the previous actual step. A slow step can delay the next one without creating catch-up movement. Release and the worktree edge still own stopping, staging and Undo. No new sender, settings or wire fields are needed.
+
+The Mac Mini reproduced the old fixed five-line movement after fast wheel inputs. The same fixture passed with the latched fast step and verified the delayed-click fallback. The Mini passed nine editor cases and four non-GUI timing cases; the full non-GUI suite passed 294 tests.
+
+An explicit Eyes boundary marks the last visible file as reviewed. On mouse release, enable the existing stage-and-advance selection only for that completed preview, using the actual wheel direction even when it differs from the held button. The same-worktree unstaged list supplies the nearest remaining file, including one on the opposite side of the completed range. Releases during an unfinished preview and release-on-app-switch retain their existing rules. The Mini reproduced the old behavior in both directions: Git staged the endpoint, but the active tab stayed on that file when another unstaged file was available.
+
 ## 2026-12-01 — Retry a transient Eyes host proof failure at startup
 
 After a working-window restart, 1.4.1 activated but its single `/bin/ps` identity query failed. The old host had retired its receipt, so Agentic Mouse correctly refused Play until another activation. Both PIDs remained alive and the same query later worked. No evidence in the old log distinguishes a timeout from another subprocess failure.

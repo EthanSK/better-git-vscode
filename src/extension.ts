@@ -46,6 +46,7 @@ import { KeyboardStageRepeatGuard, parseKeyboardStageArgs } from "./keyboardStag
 import { KeyboardReviewGesture, KeyboardReviewMode, ReviewKeyState } from "./keyboardReviewGesture";
 import { KeyboardNavigationRepeat } from "./keyboardNavigationRepeat";
 import { MouseEyesPlayback, parseMouseEyesPlaybackUri } from "./mouseEyesPlayback";
+import { EyesWheelSample, estimateEyesPlayPace, recordEyesWheelSample } from "./eyesWheelPace";
 import { MacReviewKeyMonitor } from "./macReviewKeyMonitor";
 import {
     decideKeyboardReviewBegin,
@@ -213,6 +214,9 @@ type MouseHoldRequest = MouseHoldChordState & {
     releaseQueued?: boolean;
     excludePreviewOnRelease?: boolean;
     eyesWheel?: { at: number; direction: "next" | "previous"; stepped: boolean };
+    // Recent delivered Eyes detents of this hold, reset with `eyesWheel`; only wheel-click Play reads them.
+    // — Claude Opus 5.5
+    eyesWheelSamples?: EyesWheelSample[];
     wandReviewMode?: "changes" | "files";
     // The direction a keyboard review began with; its finish uses the same exact release checks as a mouse.
     keyboardReviewDirection?: "next" | "previous";
@@ -242,7 +246,11 @@ let navigateStageHoldPreviewRequest: (
 ) => Promise<void> = async () => undefined;
 let takeStageHoldSelectionRequest: (
     source: MouseReviewSource, request: MouseHoldRequest
-) => { readonly changes: readonly FileChange[]; readonly lastStaged: vscode.Uri | undefined } | undefined = () => undefined;
+) => {
+    readonly changes: readonly FileChange[];
+    readonly lastStaged: vscode.Uri | undefined;
+    readonly completedEyesDirection?: "next" | "previous";
+} | undefined = () => undefined;
 const mouseNavigationOrigins = new Map<MouseReviewSource, {
     change: FileChange;
     direction: "next" | "previous";
@@ -1756,9 +1764,15 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                         // Busy detents tell us the wheel is still spinning. Only a fresh, admitted detent can move.
                         fastWheel = !!last && last.direction === direction && wheelAt - last.at <= 150 && last.stepped;
                         hold.eyesWheel = { at: wheelAt, direction, stepped: fastWheel || admitted };
-                    } else if (hold) { hold.eyesWheel = undefined; }
+                        // Only detents in this hold's Eyes mode can set its Play pace. Wheel admission remains independent.
+                        // — Claude Opus 5.5; GPT-6.2 Sol
+                        if (stagePreviewMode?.request === hold) {
+                            hold.eyesWheelSamples = recordEyesWheelSample(hold.eyesWheelSamples,
+                                { at: wheelAt, direction, fast: fastWheel, movedAt: admitted ? Date.now() : undefined }, hold.startedAtMs);
+                        }
+                    } else if (hold) { hold.eyesWheel = undefined; hold.eyesWheelSamples = undefined; }
                     if (!admitted) { return; }
-                } else if (hold) { hold.eyesWheel = undefined; }
+                } else if (hold) { hold.eyesWheel = undefined; hold.eyesWheelSamples = undefined; }
                 if (selectionMatch) {
                     await adjustStageHoldSelectionRequest(source, selectionMatch[1] as "up" | "down");
                 } else if (previewMatch) {
@@ -2022,14 +2036,18 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             hold: request,
             startedAt: request.startedAtMs,
             isCurrent,
+            // Read this hold's just-delivered wheel pace when a fresh click arrives. — Claude Opus 5.5
+            pace: (direction: "next" | "previous", clickAt: number) =>
+                estimateEyesPlayPace(request.eyesWheelSamples, direction, clickAt),
             // Ethan's wheel click is “almost like clicking play.” Run the same Eyes step as
             // Option+Next/Previous in keyboard Eyes, with this side button retaining staging ownership.
             // — GPT-6.2 Sol
-            async step(direction: "next" | "previous", stillPlaying: () => boolean): Promise<boolean> {
+            // A fast latched wheel pace also keeps the wheel's fast page/visible-hunk step. — Claude Opus 5.5
+            async step(direction: "next" | "previous", stillPlaying: () => boolean, fast: boolean): Promise<boolean> {
                 if (queuedNavigationOperations !== 0) { await changeNavigationTail; }
                 if (!stillPlaying() || queuedNavigationOperations !== 0) { return false; }
                 let reachedEdge = false;
-                await navigateStageHoldPreviewRequest(source, direction, undefined, false, {
+                await navigateStageHoldPreviewRequest(source, direction, undefined, fast, {
                     stillPlaying, atWorktreeEdge: () => { reachedEdge = true; },
                 });
                 return reachedEdge;
@@ -2181,13 +2199,14 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 return;
             }
             const previous = stagePreviewMode;
-            if (previous?.request !== request) { request.eyesWheel = undefined; }
+            if (previous?.request !== request) { request.eyesWheel = undefined; request.eyesWheelSamples = undefined; }
             stagePreviewMode = { source, request };
             repaintStagePreviewMode(previous ? stageHoldSelections.get(previous.source) : undefined);
             repaintStagePreviewMode(stageHoldSelections.get(source));
         } else if (stagePreviewMode?.source === source && stagePreviewMode.request === request) {
             eyesPlayback.stop("Eyes mode ended", source);
             stagePreviewMode.request.eyesWheel = undefined;
+            stagePreviewMode.request.eyesWheelSamples = undefined;
             const selection = stageHoldSelections.get(source);
             stagePreviewMode = undefined;
             repaintStagePreviewMode(selection);
@@ -2203,8 +2222,13 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         reviewDecoEmitter.fire(selected.map(change => change.uri));
         // Keyboard/wand ranges can rebase their direction at the starting endpoint. Capture the
         // final reviewed member with this immutable batch, not the original Next/Previous command.
-        return { changes: selected, lastStaged: (selection.initialDirection === "previous"
-            ? selected[0] : selected[selected.length - 1])?.uri };
+        // Ethan: after "stage the last one", keep reviewing unstaged files, including ones above.
+        // An explicitly finished Eyes endpoint may advance on release, using the actual wheel direction.
+        const completedEyes = (source === "corsair" || source === "razer") && request.excludePreviewOnRelease
+            && selection.reviewedEndpoint?.index === selection.cursorIndex ? selection.reviewedEndpoint : undefined;
+        const lastStaged = completedEyes ? selection.items[completedEyes.index] :
+            selection.initialDirection === "previous" ? selected[0] : selected[selected.length - 1];
+        return { changes: selected, lastStaged: lastStaged?.uri, completedEyesDirection: completedEyes?.direction };
     };
     adjustStageHoldSelectionRequest = (source, direction) => {
         // Like eyes ratchets, admit file ratchets before release and keep their exact request.
@@ -6368,8 +6392,9 @@ const stageReviewHoldOrigin = (
         if (heldSelection !== undefined) {
             mouseDebug(`${label} release committing ${heldSelection.changes.length} marked files.`);
             if (heldSelection.changes.length) {
-                await stageSelectedFilesAndAdvance(direction, heldSelection.changes, check, origin.view,
-                    !request?.excludePreviewOnRelease, heldSelection.lastStaged);
+                const completedEyesDirection = heldSelection.completedEyesDirection;
+                await stageSelectedFilesAndAdvance(completedEyesDirection ?? direction, heldSelection.changes, check, origin.view,
+                    !!completedEyesDirection || !request?.excludePreviewOnRelease, heldSelection.lastStaged);
             }
             return; // An eyes-only selection is an empty batch, never a fallback stage of the origin.
         }

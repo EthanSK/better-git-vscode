@@ -8,7 +8,7 @@ export interface MouseStageSelection<T> {
     readonly initialDirection: "next" | "previous";
     readonly selectedIndices: readonly number[];
     readonly rebaseDirectionAtEndpoint?: boolean;
-    readonly reviewedEndpoint?: number;
+    readonly reviewedEndpoint?: { readonly index: number; readonly direction: "next" | "previous" };
 }
 
 export const createMouseStageSelection = <T>(
@@ -51,7 +51,7 @@ export const moveMouseStageSelection = <T>(
 // Ethan: an extra review step past the last/first file means "I've finished this file". It becomes explosion,
 // not an endlessly excluded eyes preview. This one value owns both the badge and release membership.
 export const mouseStagePreviewIndex = <T>(selection: MouseStageSelection<T>): number | undefined =>
-    selection.reviewedEndpoint === selection.cursorIndex ? undefined : selection.cursorIndex;
+    selection.reviewedEndpoint?.index === selection.cursorIndex ? undefined : selection.cursorIndex;
 
 export const selectedMouseStageItems = <T>(
     selection: MouseStageSelection<T>, excludeCurrent = false
@@ -76,7 +76,7 @@ export const planMouseStagePreviewBoundary = <T>(
         // Only a real file-boundary callback approves this terminal file: viewing its final hunk alone does
         // not. Keep it pending until release, idempotent on further ratchets, and never wrap worktrees. A
         // manually opened terminal file is the endpoint too; do not invent a range through unvisited gaps.
-        return { selection: { ...selection, cursorIndex: currentIndex, reviewedEndpoint: currentIndex,
+        return { selection: { ...selection, cursorIndex: currentIndex, reviewedEndpoint: { index: currentIndex, direction },
             selectedIndices: [...new Set([...selection.selectedIndices, currentIndex])] } };
     }
     const cursorIndex = nextIndex;
@@ -150,13 +150,15 @@ export const reconcileMouseStageSelection = <T>(
     const cursorIndex = remap(selection.cursorIndex);
     // Unreachable while the cursor stays marked (every mover marks it); never guess a cursor if it is not.
     if (cursorIndex === undefined) { return { selection, fromIndex }; }
+    const endpoint = selection.reviewedEndpoint;
+    const endpointIndex = endpoint && remap(endpoint.index);
     return {
         selection: {
             ...selection,
             items: nextItems,
             cursorIndex,
             selectedIndices: selection.selectedIndices.map(remap).filter((index): index is number => index !== undefined),
-            reviewedEndpoint: selection.reviewedEndpoint === undefined ? undefined : remap(selection.reviewedEndpoint),
+            reviewedEndpoint: endpoint && endpointIndex !== undefined ? { ...endpoint, index: endpointIndex } : undefined,
         },
         fromIndex: forward ? fromIndex : nextItems.length - fixed.length,
     };
