@@ -209,6 +209,7 @@ type MouseReviewSource = PointerReviewSource | "keyboard";
 // F16 chord uses this input-order fact to distinguish a quick Undo chord from a ready-hold cancel even if
 // navigation is busy. See mouseHoldChord.ts for the shared decision rule.
 type MouseHoldRequest = MouseHoldChordState & {
+    readonly direction: "next" | "previous";
     startedAtMs: number;
     scmOrder?: ScmReviewOrder;
     releaseQueued?: boolean;
@@ -218,8 +219,6 @@ type MouseHoldRequest = MouseHoldChordState & {
     // — Claude Opus 5.5
     eyesWheelSamples?: EyesWheelSample[];
     wandReviewMode?: "changes" | "files";
-    // The direction a keyboard review began with; its finish uses the same exact release checks as a mouse.
-    keyboardReviewDirection?: "next" | "previous";
     keyboardReviewMode?: KeyboardReviewMode;
     keyboardExcludePreview?: boolean;
 };
@@ -1156,7 +1155,10 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                     return;
                 }
                 if (origin?.holdRequest === request) { mouseNavigationOrigins.delete(source); }
-                if (mouseHoldRequests.get(source) === request) { mouseHoldRequests.delete(source); }
+                if (request && mouseHoldRequests.get(source) === request) {
+                    clearStageHoldFeedbackRequest(source);
+                    mouseHoldRequests.delete(source);
+                }
                 if (latestMouseHoldRequest === request) { latestMouseHoldRequest = undefined; }
                 mouseDebug(request
                     ? `${mouseSourceLabel(source)} short release cleared the hold; button-down navigation kept.`
@@ -2479,12 +2481,14 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             }
         });
     };
-    const stageHoldClearCommand = vscode.commands.registerCommand("better-git-vscode.stage-hold-clear", (source: unknown) => {
+    const stageHoldClearCommand = vscode.commands.registerCommand("better-git-vscode.stage-hold-clear", (args: unknown) => {
+        const terminal = !!args && typeof args === "object" && "terminal" in args && args.terminal === true && "source" in args;
+        const source = terminal ? args.source : args;
         if (!isMouseReviewSource(source)) {
             mouseDebug("Feedback clear ignored, unknown mouse source.");
             return;
         }
-        clearStageHoldFeedback(source);
+        if (!terminal) { clearStageHoldFeedback(source); }
         const request = mouseHoldRequests.get(source);
         // Agentic Mouse can send a cleanup packet while a Worktree link is bringing Code forward.
         // Entering the navigation queue cancels the link at admission, even if the callback does nothing.
@@ -2494,6 +2498,10 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             return;
         }
         return serializeChangeNavigation(async check => {
+            // A long release and an explicit cancel clear their own marks. The source-only F15 tail
+            // may follow a rejected older release. Only a registered short release still needs it.
+            if (terminal && (request !== latestMouseHoldRequest || !request.active || !request.shortReleasePending)) { return; }
+            if (terminal) { clearStageHoldFeedback(source); }
             const origin = mouseNavigationOrigins.get(source);
             const shortDirection = request?.active && request.shortReleasePending && origin?.holdRequest === request
                 && !origin.navigateOnButtonDown ? origin.direction : undefined;
@@ -2572,7 +2580,6 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         const begun = navigateWithMouseOrigin(direction, "keyboard", true, false);
         const request = mouseHoldRequests.get("keyboard");
         if (request) {
-            request.keyboardReviewDirection = direction;
             request.keyboardReviewMode = "changes";
             request.keyboardExcludePreview = true;
         }
@@ -2618,7 +2625,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             syncKeyboardReviewContext();
             return Promise.resolve();
         }
-        return stageReviewHoldOrigin("keyboard", request.keyboardReviewDirection ?? lastNavDirection, true);
+        return stageReviewHoldOrigin("keyboard", request.direction, true);
     };
     const cancelKeyboardReview = (): Promise<void> => {
         keyboardGesture.cancel();
@@ -6277,7 +6284,7 @@ const navigateWithMouseOrigin = (
     // keyboard review only ever pass mouse sources or undefined here).
     if (source !== "keyboard" && retireKeyboardReviewRequest("other navigation began")) { clearStageHoldFeedbackRequest("keyboard"); }
     const holdRequest: MouseHoldRequest | undefined = held && isReviewHoldSource(source)
-        ? { active: true, navigateOnButtonDown, scmOrder, startedAtMs: Date.now() }
+        ? { active: true, direction, navigateOnButtonDown, scmOrder, startedAtMs: Date.now() }
         : undefined;
     latestMouseHoldRequest = holdRequest;
     if (isReviewHoldSource(source)) {
@@ -6367,6 +6374,14 @@ const stageReviewHoldOrigin = (
 ): Promise<void> => {
     mouseDebug(`${mouseSourceLabel(source)} ${mouseDirectionLabel(direction)} release received.`);
     const request = held ? mouseHoldRequests.get(source) : undefined;
+    // Ethan: the physical release commits the current marked set. A late release from a replaced
+    // hold must not clear the new Eyes marks or fall back to staging the old button-down file.
+    // Check ownership before touching feedback, even if the queued origin has not resolved yet.
+    if (held && (!request?.active || request !== latestMouseHoldRequest || request.direction !== direction)) {
+        const reason = request?.active ? "it does not own the active hold" : "no press in progress";
+        mouseDebug(`${mouseSourceLabel(source)} ${mouseDirectionLabel(direction)} release ignored, ${reason}.`);
+        return Promise.resolve();
+    }
     const releasedOrigin = request?.active ? mouseNavigationOrigins.get(source) : undefined;
     if (request?.active) {
         request.releaseQueued = true;
@@ -6398,9 +6413,9 @@ const stageReviewHoldOrigin = (
             }
             return; // An eyes-only selection is an empty batch, never a fallback stage of the origin.
         }
-        if (source === "keyboard") {
-            // Keyboard review has no immediate whole-file meaning. Without its pending selection it stages nothing.
-            mouseDebug(`${label} release ignored, the keyboard review selection was not available.`);
+        if (source === "keyboard" || request?.excludePreviewOnRelease) {
+            // A missing Eyes selection cannot turn its open preview into an implicit whole-file stage.
+            mouseDebug(`${label} release ignored, the review selection was not available.`);
             return;
         }
         const selected = [origin.change];

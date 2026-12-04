@@ -2,7 +2,7 @@
   "name": "better-git-vscode",
   "displayName": "Better Git VS Code",
   "description": "Fast, keyboard-driven Git change review in VS Code.",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "icon": "src/icon.png",
   "engines": {
     "vscode": "^1.83.0"
@@ -526,7 +526,10 @@
         "command": "better-git-vscode.stage-hold-clear",
         "key": "ctrl+alt+cmd+f15",
         "mac": "ctrl+alt+cmd+f15",
-        "args": "corsair"
+        "args": {
+          "source": "corsair",
+          "terminal": true
+        }
       },
       {
         "command": "better-git-vscode.stage-hold-ready",
@@ -538,7 +541,10 @@
         "command": "better-git-vscode.stage-hold-clear",
         "key": "cmd+shift+f15",
         "mac": "cmd+shift+f15",
-        "args": "razer"
+        "args": {
+          "source": "razer",
+          "terminal": true
+        }
       },
       {
         "command": "better-git-vscode.next-scm-change",

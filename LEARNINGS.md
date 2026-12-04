@@ -1,3 +1,11 @@
+## 2026-12-04 — A finished mouse hold must own the release
+
+Two Razer holds left marks on screen. The Play stop arrived during the first hold, but neither the long-release key nor the feedback-clear key reached Better Git for either hold. On app switch Git staged eight and five marked files and saved one Undo receipt for each. A Play stop can also follow failed lease renewal, so it is evidence that Play ended, not an independently authenticated stage instruction. Capture sender release, each keybinding and the Git index when investigating this path. Do not infer a stage from a new press or a Play stop.
+
+The Mini reproduced two independent receiver bugs on 1.5.0. A late Next release from the same mouse cleared a newer Previous selection, and an older hold from the other mouse fell back to staging its starting file after its marks were replaced. Check the active request, source and initial direction before consuming the marked set. The F15 cleanup for a real short release follows F14 in the existing navigation queue. It cannot independently clear an active new hold. An Eyes hold that never established its marked set leaves its origin unstaged.
+
+The simultaneous image preview error was a working-file Git LFS pointer, confirmed by its pointer bytes, and not evidence of a failed stage transaction. The exact PNG objects were already available locally. Restoring 39 images from the matching local objects left the Git index byte-identical and all files round-tripped to their original pointers. Repairing file data does not require changing the staged-image preview provider.
+
 ## 2026-12-04 — Eyes Play continues at the pace of a recent scroll
 
 A fresh wheel click uses the recent same-direction physical timestamps delivered during its own Eyes hold. A click within 600 ms can latch the measured interval and the existing precise or fast page/visible-hunk step. Two detents can provide a pace, and later detents cannot set an earlier click's pace. A longer pause or insufficient input still starts precise Play immediately, then waits the original 50 ms after each settled step. Do not use a later clock read as the first step's deadline.

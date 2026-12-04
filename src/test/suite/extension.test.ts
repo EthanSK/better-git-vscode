@@ -21,14 +21,14 @@ suite('Extension Test Suite', () => {
 			for (const [command, key] of [['stage-hold-ready', 'f20'], ['stage-hold-clear', 'f15']]) {
 				const binding = manifest.contributes.keybindings.find((item: any) => item.key === `${feedbackModifiers}+${key}`);
 				assert.strictEqual(binding?.command, `better-git-vscode.${command}`);
-				assert.strictEqual(binding?.args, source);
+				assert.deepStrictEqual(binding?.args, command === 'stage-hold-clear' ? { source, terminal: true } : source);
 			}
 		}
 		assert.ok(!manifest.contributes.keybindings.some((item: any) =>
-			item.args === 'razer' && /^ctrl\+alt\+cmd\+shift\+f(?:15|20)$/.test(item.key)),
+			(item.args === 'razer' || item.args?.source === 'razer') && /^ctrl\+alt\+cmd\+shift\+f(?:15|20)$/.test(item.key)),
 			'Razer readiness must not pass through the VoiceInk Control+Shift+Option chord');
 		// Default Agentic Mouse eyes entry is separate from the entered VS Code page's legacy hold.
-		for (const [source, modifiers] of [['corsair', 'ctrl+cmd+shift'], ['razer', 'alt+cmd+shift']]) {
+		for (const [source, modifiers] of [['corsair', 'ctrl+cmd+shift'], ['razer', 'ctrl+alt']]) {
 			for (const [key, direction] of [['f13', 'next'], ['f17', 'previous']]) {
 				const normalized = (binding: string) => binding.toLowerCase().split('+').sort().join('+');
 				const matches = manifest.contributes.keybindings.filter((item: { key: string; mac?: string }) =>

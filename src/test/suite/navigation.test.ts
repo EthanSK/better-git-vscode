@@ -3003,7 +3003,7 @@ suite('SCM change navigation E2E', () => {
 					assert.strictEqual(activeTabPath(), wsUri(origin).path);
 					await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-navigation-hold', source);
 					assert.strictEqual(activeTabPath(), wsUri(origin).path, 'short release registration must stay still until its boundary');
-					await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', source);
+					await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', { source, terminal: true });
 					assert.strictEqual(activeTabPath(), wsUri(destination).path, 'short button-up sequence must navigate immediately');
 					assert.strictEqual(git('diff --cached --name-only'), '', 'short release must not stage');
 					await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction });
@@ -4227,6 +4227,72 @@ suite('SCM change navigation E2E', () => {
 		});
 	}
 
+	for (const staleSource of ['razer', 'corsair'] as const) {
+		test(`stale Eyes release preserves the current review and index (${staleSource})`, async () => {
+			const currentSource = 'razer';
+			const config = vscode.workspace.getConfiguration('better-git-vscode');
+			const savedNavigation = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
+			await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+			const names = ['stale_a.txt', 'stale_b.txt', 'stale_c.txt'];
+			const [first, preview, last] = names;
+			const begin = async (source: typeof staleSource, direction: 'next' | 'previous') => {
+				await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold',
+					{ source, direction, initialMode: 'changes' });
+				await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+			};
+			const finish = (source: typeof staleSource, direction: 'next' | 'previous') =>
+				vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction });
+			try {
+				for (const name of names) { write(name, name); }
+				await refreshUntil(() => names.every(isUntracked), 'stale release fixture files');
+				await openPlainAt(first, 0);
+				await focusIsolatedTestWindow();
+				await begin(staleSource, 'next');
+				await openPlainAt(last, 0);
+				await begin(currentSource, 'previous');
+				await vscode.commands.executeCommand('better-git-vscode.navigate-mouse-stage-preview', currentSource, 'previous');
+				await expectActiveTab(preview);
+				await finish(staleSource, 'next');
+				await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', { source: staleSource, terminal: true });
+				assert.strictEqual(git('diff --cached --name-only'), '', 'a replaced hold cannot stage its old origin');
+				assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(last)), '💥💥',
+					'a mismatched release cannot discard the current marks');
+				assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(preview)), '👀');
+				await finish(currentSource, 'previous');
+				assert.strictEqual(git('diff --cached --name-only'), last);
+				assert.strictEqual(activeTabPath(), wsUri(preview).path);
+				await extensionApi.whenStageTransactionsSettled();
+				await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+				assert.strictEqual(git('diff --cached --name-only'), '');
+			} finally {
+				await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-navigation-hold', staleSource);
+				await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-navigation-hold', currentSource);
+				await config.update('experimentalMouseHoldNavigateOnButtonDown', savedNavigation, vscode.ConfigurationTarget.Global);
+			}
+		});
+	}
+
+	test('an Eyes release without a captured selection leaves its starting file unstaged', async () => {
+		const source = 'razer', direction = 'next';
+		const file = 'missing_eyes_selection.txt';
+		write(file, 'unfinished review');
+		await refreshUntil(() => isUntracked(file), 'starting Eyes file');
+		await openPlainAt(file, 0);
+		const config = vscode.workspace.getConfiguration('better-git-vscode');
+		const savedNavigation = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
+		await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+		try {
+			await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold',
+				{ source, direction, initialMode: 'changes' });
+			await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction });
+			assert.strictEqual(git('diff --cached --name-only'), '');
+			assert.strictEqual(activeTabPath(), wsUri(file).path);
+		} finally {
+			await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-navigation-hold', source);
+			await config.update('experimentalMouseHoldNavigateOnButtonDown', savedNavigation, vscode.ConfigurationTarget.Global);
+		}
+	});
+
 	test('Eyes Play release stops repeated hunk movement without staging the open preview', async () => {
 		const source = 'razer';
 		const file = 'eyes_play_release.txt';
@@ -4599,7 +4665,7 @@ suite('SCM change navigation E2E', () => {
 					await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', { source, direction });
 					await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-navigation-hold', source);
 					await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance', source);
-					await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', source);
+					await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', { source, terminal: true });
 					assert.strictEqual(git('diff --cached --name-only'), '', 'pre-ready adjacent chord must perform exact Undo');
 					assert.strictEqual(activeTabPath(), wsUri('cancel_history.txt').path, 'Undo must reveal the restored staged file');
 					await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction });
@@ -4628,7 +4694,7 @@ suite('SCM change navigation E2E', () => {
 					assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(origin)), '💥💥');
 					await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-navigation-hold', source);
 					await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance', source);
-					await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', source);
+					await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', { source, terminal: true });
 					assert.notStrictEqual(extensionApi.getReviewDecorationBadge(wsUri(origin)), '💥💥', 'cancel chord must clear the stage-ready decoration');
 					await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction });
 					assert.strictEqual(activeTabPath(), wsUri(origin).path, 'cancel chord and later release must leave the review file still');

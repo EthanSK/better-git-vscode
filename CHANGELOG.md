@@ -1,5 +1,10 @@
 # Change Log
 
+## 1.5.1
+
+- Keep the current Eyes marks when an older hold's release comes from another mouse or the opposite navigation button.
+- Keep the preview unstaged if an Eyes hold ends before Better Git captures its selection.
+
 ## 1.5.0
 
 - Click the middle mouse button just after scrolling in a held Eyes review to keep moving at that pace. Release the side button to stop.
