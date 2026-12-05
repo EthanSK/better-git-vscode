@@ -133,4 +133,75 @@ suite("Mouse Eyes playback", () => {
             assert.strictEqual(steps, 2);
         } finally { playback.stop("fixture ended"); }
     });
+    for (const source of ["corsair", "razer"] as const) {
+        for (const direction of ["next", "previous"] as const) {
+            test(`live wheel adjusts speed without reversing or overlapping (${source} ${direction})`, async () => {
+                const hold = {};
+                let now = 1001;
+                let finish!: (ended: boolean) => void;
+                const seen: string[] = [], log: string[] = [];
+                const playback = new MouseEyesPlayback(line => log.push(line), () => now, () => now);
+                const bind = () => ({ hold, startedAt: 1000, isCurrent: () => true,
+                    pace: () => ({ pace: { intervalMs: 200, fast: true, samples: 3 } }),
+                    step: (stepDirection: string) => {
+                        seen.push(stepDirection);
+                        return new Promise<boolean>(resolve => { finish = resolve; });
+                    },
+                });
+                const opposite = direction === "next" ? "previous" : "next";
+                try {
+                    playback.receive(packet(direction, now, source), bind);
+                    now++;
+                    assert.strictEqual(playback.adjustSpeed(source, hold, direction, now), true);
+                    assert.ok(log.includes(`Eyes play speed: ${source} ${direction}, every 160 ms.`));
+                    now++;
+                    playback.adjustSpeed(source, hold, opposite, now);
+                    assert.ok(log.includes(`Eyes play speed: ${source} ${direction}, every 200 ms.`));
+                    assert.deepStrictEqual(seen, [direction], "wheel tuning never starts a second step");
+                    assert.strictEqual(playback.adjustSpeed(source, {}, direction, ++now), false, "another hold cannot tune it");
+                    const count = log.length;
+                    playback.adjustSpeed(source, hold, direction, now - 10);
+                    playback.adjustSpeed(source, hold, direction, now + 1);
+                    assert.strictEqual(log.length, count, "old and future wheel input are consumed without tuning");
+                    finish(false);
+                    await wait(5);
+                    now = 1201;
+                    await wait(220);
+                    assert.deepStrictEqual(seen, [direction, direction], "opposite wheel only slows the original travel");
+                    playback.stop("physical release", source);
+                    finish(false);
+                    now++;
+                    assert.strictEqual(playback.adjustSpeed(source, hold, direction, now), false);
+                    await wait(30);
+                    assert.strictEqual(seen.length, 2, "release retires the adjusted loop");
+                } finally { playback.stop("fixture ended"); finish(false); }
+            });
+        }
+    }
+
+    test("live speed stays bounded, cannot renew a lease, and resets on a fresh click", () => {
+        const hold = {};
+        let now = 1001;
+        const log: string[] = [];
+        const playback = new MouseEyesPlayback(line => log.push(line), () => now, () => now);
+        const bind = () => ({ hold, startedAt: 1000, isCurrent: () => true,
+            step: () => new Promise<boolean>(() => undefined),
+        });
+        try {
+            playback.receive(packet("next", now), bind);
+            playback.adjustSpeed("razer", hold, "next", ++now);
+            assert.ok(log.includes("Eyes play speed: razer next, every 40 ms."), "unpaced Play starts with its existing 50 ms glance");
+            for (let i = 0; i < 30; i++) { playback.adjustSpeed("razer", hold, "next", ++now); }
+            assert.strictEqual(log[log.length - 1], "Eyes play speed: razer next, every 16 ms.");
+            for (let i = 0; i < 30; i++) { playback.adjustSpeed("razer", hold, "previous", ++now); }
+            assert.strictEqual(log[log.length - 1], "Eyes play speed: razer next, every 1000 ms.");
+            playback.receive(packet("next", ++now, "razer", "0f843ad4-32ea-4fdc-a8d5-60695a3140f0"), bind);
+            playback.adjustSpeed("razer", hold, "previous", ++now);
+            assert.strictEqual(log[log.length - 1], "Eyes play speed: razer next, every 63 ms.", "fresh click resets its speed");
+            now += EYES_PLAYBACK_LEASE_MS;
+            assert.strictEqual(playback.adjustSpeed("razer", hold, "next", now), false);
+            assert.strictEqual(log[log.length - 1], "Eyes play stopped: lease ended.", "speed input does not keep an expired Play alive");
+        } finally { playback.stop("fixture ended"); }
+    });
+
 });

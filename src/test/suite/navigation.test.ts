@@ -4379,6 +4379,79 @@ suite('SCM change navigation E2E', () => {
 		}
 	});
 
+    for (const source of ['corsair', 'razer'] as const) {
+        for (const direction of ['next', 'previous'] as const) {
+            test(`Eyes Play live wheel speed keeps its direction and release (${source} ${direction})`, async () => {
+                const file = `play_speed_${source}_${direction}.txt`;
+                write(file, lines(2000, 'live speed'));
+                await refreshUntil(() => isUntracked(file), 'live speed file');
+                const editor = await openPlainAt(file, 0);
+                editor.selection = new vscode.Selection(1000, 0, 1000, 0);
+                editor.revealRange(new vscode.Range(990, 0, 990, 0), vscode.TextEditorRevealType.AtTop);
+                await focusIsolatedTestWindow();
+                const config = vscode.workspace.getConfiguration('better-git-vscode');
+                const priorLogging = config.inspect<boolean>('debugLogging')?.globalValue;
+                await config.update('debugLogging', true, vscode.ConfigurationTarget.Global);
+                const id = '981d7994-2fea-439c-96ee-314a5301514e';
+                let lastInputAt = 0;
+                const send = (action: string) => {
+                    const at = Date.now();
+                    if (action === direction) { lastInputAt = at; }
+                    return extensionApi.sampleReviewUri!(vscode.Uri.parse(
+                        `vscode://ethansk.better-git-vscode/mouse-stage-preview-play/${action}?source=${source}&id=${id}&atMs=${at}`));
+                };
+                const wheel = async (travel: string) => {
+                    // Distinct physical events have ordered timestamps; do not simulate a wheel before
+                    // its Play click by generating both in the same millisecond. — GPT-6.1 Sol
+                    await poll(() => Date.now() > lastInputAt, 'distinct physical wheel input time', 2000, 1);
+                    lastInputAt = Date.now();
+                    await extensionApi.sampleReviewUri!(vscode.Uri.parse(
+                        `vscode://ethansk.better-git-vscode/mouse-stage-preview/${travel}?source=${source}&wheelAtMs=${lastInputAt}`));
+                };
+                let renew: ReturnType<typeof setInterval> | undefined;
+                const positions: number[] = [];
+                const selections = vscode.window.onDidChangeTextEditorSelection(event => {
+                    if (event.textEditor === editor) { positions.push(event.selections[0].active.line); }
+                });
+                try {
+                    await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold',
+                        { source, direction, initialMode: 'changes', navigateOnButtonDown: false });
+                    await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+                    await sleep(4);
+                    extensionApi.clearMouseDebugTrace();
+                    await send(direction);
+                    renew = setInterval(() => { void send('renew'); }, 250);
+                    await poll(() => positions.length > 1, 'automatic review before tuning');
+                    await wheel(direction);
+                    const speedLine = `Eyes play speed: ${source} ${direction}, every 40 ms.`;
+                    await poll(() => extensionApi.getMouseDebugTrace().includes(speedLine), 'same-direction wheel speeds Play', 2000).catch(error => { throw new Error(String(error) + '\n' + extensionApi.getMouseDebugTrace().join('\n')); });
+                    await sleep(2);
+                    await wheel(direction === 'next' ? 'previous' : 'next');
+                    await poll(() => extensionApi.getMouseDebugTrace().includes(
+                        `Eyes play speed: ${source} ${direction}, every 50 ms.`), 'opposite wheel slows Play');
+                    const count = positions.length;
+                    await poll(() => positions.length > count + 1, 'Play continues after speed tuning');
+                    const sign = direction === 'next' ? 1 : -1;
+                    assert.ok(positions.slice(1).every((line, i) => sign * (line - positions[i]) >= 0),
+                        `opposite wheel cannot reverse the review: ${positions.join(',')}`);
+                    assert.strictEqual(extensionApi.getMouseDebugTrace().filter(line => line.startsWith('Eyes play started:')).length, 1);
+                    assert.strictEqual(git('diff --cached --name-only'), '', 'tuning cannot stage');
+                    clearInterval(renew);
+                    await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction });
+                    const released = editor.selection.active.line;
+                    await sleep(800);
+                    assert.strictEqual(editor.selection.active.line, released, 'release stops the tuned loop');
+                    assert.strictEqual(git('diff --cached --name-only'), '', 'unfinished preview remains unstaged');
+                } finally {
+                    clearInterval(renew);
+                    selections.dispose();
+                    await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', source);
+                    await config.update('debugLogging', priorLogging, vscode.ConfigurationTarget.Global);
+                }
+            });
+        }
+    }
+
 	test('Eyes Play uses new clicks while moving and after expiry in the same hold', async () => {
 		const source = 'razer';
 		const file = 'eyes_play_again.txt';

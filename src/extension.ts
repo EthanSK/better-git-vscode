@@ -1758,6 +1758,10 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 if (timestamp !== null && (source === "corsair" || source === "razer")) {
                     const wheelAt = Number(timestamp);
                     if (!Number.isSafeInteger(wheelAt) || wheelAt <= 0 || (!vscode.env.remoteName && wheelAt > Date.now())) { return; }
+                    // Play owns speed adjustments even while its current navigation is busy. Only real
+                    // timestamped Eyes wheel input can tune the same live hold. — GPT-6.1 Sol
+                    if (previewMatch && hold && stagePreviewMode?.request === hold
+                        && eyesPlayback.adjustSpeed(source, hold, previewMatch[1] as "next" | "previous", wheelAt)) { return; }
                     const admitted = queuedNavigationOperations === 0 && (vscode.env.remoteName !== undefined || wheelAt > navigationSettledAtMs);
                     if (previewMatch && hold?.active && hold === latestMouseHoldRequest && hold.stageReadyRequested && !hold.releaseQueued) {
                         const direction = previewMatch[1] as "next" | "previous";

@@ -1,5 +1,5 @@
 // Own the short Agentic Mouse Play lease. The existing Eyes step still owns navigation and pending stage marks.
-import { EyesPlayPace, EyesPlayPaceResult } from "./eyesWheelPace";
+import { EYES_PLAY_PACE_MIN_INTERVAL_MS, EyesPlayPace, EyesPlayPaceResult } from "./eyesWheelPace";
 import { KEYBOARD_NAVIGATION_REPEAT_MS } from "./keyboardNavigationRepeat";
 
 export const CONTINUOUS_EYES_REVIEW_CAPABILITY = "continuous-eyes-review-v1";
@@ -24,9 +24,12 @@ interface PlaybackRun {
     direction: PlaybackDirection;
     lastPacketAt: number;
     expiresAt: number;
-    // Frozen when a fresh click arrives; renewals never retune it. Absent means today's default pace.
+    // A fresh click chooses step size and timing basis; physical wheel input can adjust its interval.
+    // Renewals only keep the existing run alive. — Claude Opus 5.5; GPT-6.1 Sol
     // `lastStepAt` and `settledAt` use the monotonic clock of the most recent actual step. — Claude Opus 5.5
     pace?: EyesPlayPace;
+    intervalMs: number;
+    lastSpeedWheelAt: number;
     lastStepAt: number;
     settledAt?: number;
     stepping: boolean;
@@ -109,6 +112,8 @@ export class MouseEyesPlayback {
             // recent actual step, so it is never stuck behind a slower old pace; an in-flight step keeps
             // running alone and the new pace applies when it settles. — Claude Opus 5.5
             current.pace = pace;
+            current.intervalMs = pace?.intervalMs ?? KEYBOARD_NAVIGATION_REPEAT_MS;
+            current.lastSpeedWheelAt = packet.at;
             if (anchor !== undefined) { current.lastStepAt = Math.max(current.lastStepAt, anchor); }
             this.log(`Eyes play continued: ${packet.source} ${current.direction}.`);
             this.logPace(estimate);
@@ -116,11 +121,35 @@ export class MouseEyesPlayback {
             return;
         }
         const run: PlaybackRun = { key, owner, direction: packet.action, lastPacketAt: packet.at, expiresAt: now + remaining,
-            pace, lastStepAt: anchor ?? Number.NEGATIVE_INFINITY, stepping: false };
+            pace, intervalMs: pace?.intervalMs ?? KEYBOARD_NAVIGATION_REPEAT_MS, lastSpeedWheelAt: packet.at,
+            lastStepAt: anchor ?? Number.NEGATIVE_INFINITY, stepping: false };
         this.active = run;
         this.log(`Eyes play started: ${packet.source} ${run.direction}.`);
         this.logPace(estimate);
         if (this.dueAt(run) > now) { this.schedule(run); } else { void this.repeat(run); }
+    }
+
+    // Ethan: while Play is held, scroll with its direction to boost speed and against it to slow down.
+    // Consume those detents in this exact live hold, including while its step is busy. They neither
+    // reverse the review nor extend its lease. A fresh click still owns choosing direction/step size.
+    // — GPT-6.1 Sol
+    adjustSpeed(source: PlaybackSource, hold: object, direction: PlaybackDirection, at: number): boolean {
+        const run = this.active;
+        if (!run || run.owner.hold !== hold || !run.key.startsWith(`${source}:`)) { return false; }
+        const reason = this.endReason(run);
+        if (reason) { this.stop(reason); return false; }
+        const age = this.wallNow() - at;
+        if (!Number.isSafeInteger(at) || at <= run.lastSpeedWheelAt || age < 0 || age >= EYES_PLAYBACK_LEASE_MS) {
+            return true;
+        }
+        run.lastSpeedWheelAt = at;
+        // One delivered detent changes rate by 25%; reciprocal adjustments undo each other until a bound.
+        // Keep the established frame minimum and allow a deliberate slowdown to one step per second.
+        run.intervalMs = Math.min(1000, Math.max(EYES_PLAY_PACE_MIN_INTERVAL_MS,
+            run.intervalMs * (direction === run.direction ? 1 / 1.25 : 1.25)));
+        this.log(`Eyes play speed: ${source} ${run.direction}, every ${Math.round(run.intervalMs)} ms.`);
+        if (!run.stepping) { this.schedule(run); }
+        return true;
     }
 
     stop(reason: string, source?: string): void {
@@ -159,11 +188,11 @@ export class MouseEyesPlayback {
         // Wheel pace: start-to-start from the most recent actual step, one step in flight, no backlog
         // or catch-up. A step slower than the interval simply runs the next one when it settles.
         // — Claude Opus 5.5; GPT-6.2 Sol
-        if (run.pace) { return run.lastStepAt + run.pace.intervalMs; }
+        if (run.pace) { return run.lastStepAt + run.intervalMs; }
         // The same glance interval as held Option+Next/Previous, starting only after this step settles.
         // The first unpaced step is already due, even if the clock advanced during click handling.
         // Found and fixed by GPT-6.2 Sol.
-        return (run.settledAt ?? Number.NEGATIVE_INFINITY) + KEYBOARD_NAVIGATION_REPEAT_MS;
+        return (run.settledAt ?? Number.NEGATIVE_INFINITY) + run.intervalMs;
     }
 
     private schedule(run: PlaybackRun): void {

@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.6.0
+
+- Adjust Eyes Play speed while holding the side button. Scroll with the travel direction to speed up, or against it to slow down. Release still stages the marked set with one Undo.
+
 ## 1.5.1
 
 - Keep the current Eyes marks when an older hold's release comes from another mouse or the opposite navigation button.
