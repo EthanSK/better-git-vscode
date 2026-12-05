@@ -20,3 +20,6 @@ LEARNINGS.md
 twoday-juletre.webp
 dist/*.map
 src/native/**
+
+# Keep build/test logs out of the published extension. Found and fixed by GPT-6.1 Sol.
+*.log

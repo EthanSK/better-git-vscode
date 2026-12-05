@@ -1,6 +1,6 @@
 # Change Log
 
-## 1.6.1
+## 1.6.2
 
 - Show the exact locally stored original image when reviewing an unstaged Git LFS image change. Previewing keeps the index and working image unchanged.
 - Keep a newer file selection when an older image lookup finishes, including its pending navigation landing.
