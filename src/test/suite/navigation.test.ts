@@ -1227,6 +1227,72 @@ suite('SCM change navigation E2E', () => {
 		assert.notStrictEqual(extensionApi.getReviewDecorationBadge(b), '💥💥');
 	});
 
+	test('unstaged LFS image review preserves a newer selection and exact stage Undo', async () => {
+		const rel = 'unstaged-lfs-preview.png';
+		const originalBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nGMQydxHU8QwasGoBaMWjFowasGoBaMWjFowasGoBaMWDBULAOOb7D3xgZmiAAAAAElFTkSuQmCC', 'base64');
+		const workingBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nO3NQQkAAAgEsItjfwxmBFP4EAb7L9N1KgKBQCAQCAQCgeBLsLoIMGq9nT6mAAAAAElFTkSuQmCC', 'base64');
+		const oid = createHash('sha256').update(originalBytes).digest('hex');
+		const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${originalBytes.length}\n`;
+		const mediaDir = /^LocalMediaDir=(.+)$/m.exec(git('lfs env'))?.[1];
+		assert.ok(mediaDir, 'Mini fixture requires its local Git LFS storage');
+		const object = path.join(mediaDir!, oid.slice(0, 2), oid.slice(2, 4), oid);
+		const uri = write(rel, pointer);
+		fs.mkdirSync(path.dirname(object), { recursive: true });
+		fs.writeFileSync(object, originalBytes);
+		git(`add -- ${rel}`);
+		git('commit -m "isolated image pointer baseline"');
+		fs.writeFileSync(uri.fsPath, workingBytes);
+		await refreshUntil(() => inWorkingTree(rel, 5) && !inIndex(rel), 'unstaged image with a pointer in the index');
+		const before = git('write-tree');
+		const beforeStatus = git('status --porcelain=v1');
+		const originalPath = process.env.PATH;
+		const gate = fs.mkdtempSync(path.join(path.dirname(ws), 'lfs-gate-'));
+		const ready = path.join(gate, 'ready');
+		const release = path.join(gate, 'release');
+		const realGit = execFileSync('/usr/bin/which', ['git'], { encoding: 'utf8' }).trim();
+		const quoted = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
+		fs.writeFileSync(path.join(gate, 'git'), `#!/bin/sh\nif [ "$1" = lfs ] && [ "$2" = env ]; then\n/usr/bin/touch ${quoted(ready)}\nwhile [ ! -e ${quoted(release)} ]; do /bin/sleep 0.01; done\nfi\nexec ${quoted(realGit)} "$@"\n`, { mode: 0o755 });
+		let pending: Promise<unknown> | undefined;
+		try {
+			await openPlainAt('committed/mod_a.txt', 0);
+			process.env.PATH = `${gate}${path.delimiter}${originalPath ?? ''}`;
+			pending = Promise.resolve(vscode.commands.executeCommand('better-git-vscode.next-changed-file'));
+			await poll(() => fs.existsSync(ready), 'actual image lookup to enter its cold LFS read', 1800, 10);
+			await openPlainAt('committed/mod_d.txt', 0);
+			await poll(() => activeTabPath() === wsUri('committed/mod_d.txt').path, 'manual selection to become the active public tab', 1000, 10);
+			fs.writeFileSync(release, 'released');
+			await pending;
+			assert.strictEqual(activeTabPath(), wsUri('committed/mod_d.txt').path,
+				`a slow image lookup must not reopen the old target over the manual selection: ${vscode.window.tabGroups.activeTabGroup.activeTab?.label}; ${extensionApi.getMouseDebugTrace().slice(-8).join(' | ')}`);
+			process.env.PATH = originalPath;
+			await vscode.commands.executeCommand('better-git-vscode.next-changed-file');
+			await poll(() => extensionApi.getCurrentReviewUri() === uri.toString(), 'unstaged image review');
+			await extensionApi.whenReviewDecorationSettled();
+			assert.strictEqual(extensionApi.getReviewDecorationBadge(uri), '🔥🔥', 'the image remains an unstaged review');
+			const original = await resolveStagedLfsImage(toGitUri(uri, '~'), ws);
+			assert.strictEqual(original.scheme, 'better-git-staged-image');
+			assert.deepStrictEqual(Buffer.from(await vscode.workspace.fs.readFile(original)), originalBytes);
+			assert.strictEqual(git('status --porcelain=v1'), beforeStatus);
+			assert.strictEqual(git('write-tree'), before, 'preview must never stage or unstage');
+			assert.deepStrictEqual(fs.readFileSync(uri.fsPath), workingBytes, 'preview must not replace the working image');
+			await vscode.commands.executeCommand('better-git-vscode.stage-current-file');
+			await extensionApi.whenStageTransactionsSettled();
+			assert.ok(inIndex(rel), 'the explicit stage command still stages this image');
+			await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+			assert.strictEqual(git('write-tree'), before, 'one Undo restores the exact pointer index');
+			assert.deepStrictEqual(fs.readFileSync(uri.fsPath), workingBytes);
+			await poll(() => extensionApi.getCurrentReviewUri() === uri.toString(), 'Undo returns to the unstaged image');
+			await sleep(300); // Allow the native image comparison to read before fixture teardown.
+		} finally {
+			fs.writeFileSync(release, 'released');
+			process.env.PATH = originalPath;
+			await pending?.catch(() => undefined);
+			await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+			fs.rmSync(gate, { recursive: true, force: true });
+			fs.rmSync(object, { force: true });
+		}
+	});
+
 	test('staged LFS image preview uses exact local index bytes without changing Git state', async () => {
 		const rel = 'staged-lfs-preview.png';
 		const stagedBytes = Buffer.from(

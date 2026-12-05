@@ -1,5 +1,10 @@
 # Change Log
 
+## 1.6.1
+
+- Show the exact locally stored original image when reviewing an unstaged Git LFS image change. Previewing keeps the index and working image unchanged.
+- Keep a newer file selection when an older image lookup finishes, including its pending navigation landing.
+
 ## 1.6.0
 
 - Adjust Eyes Play speed while holding the side button. Scroll with the travel direction to speed up, or against it to slow down. Release still stages the marked set with one Undo.

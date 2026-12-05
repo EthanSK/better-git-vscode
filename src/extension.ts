@@ -2275,7 +2275,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 // Keep that delayed, same-target transition owned by this live hold so it cannot cancel the
                 // range before the next wheel detent arrives. Other targets supersede only queued navigation.
                 ownedMouseStagePreview = { request, uri: preview.uri.toString() };
-                await openNavigationTarget(preview, check);
+                if (!(await openNavigationTarget(preview, check))) { return; }
                 if (direction === "down") { await landChangeForForwardReview(preview, check); }
                 else { adoptLandedReviewPosition(preview, check); } // Preserve file-mode reverse preview behavior.
                 requestCurrentHunkOverviewMarkerRefresh();
@@ -2356,7 +2356,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 if (plan.target) {
                     ownedMouseStagePreview = { request, uri: plan.target.uri.toString() };
                     if (direction === "previous") {
-                        await openNavigationTarget(plan.target, boundaryCheck);
+                        if (!(await openNavigationTarget(plan.target, boundaryCheck))) { return; }
                         await landChangeForBackwardReview(plan.target, boundaryCheck);
                     } else { await openForwardNavigationTarget(plan.target, boundaryCheck); }
                 } else {
@@ -3883,7 +3883,7 @@ const openWorktreeInSourceControl = async (requestedRoot?: vscode.Uri, isCurrent
                 await vscode.commands.executeCommand("vscode.open", target.uri, { preview: true, preserveFocus: true });
             }
         }
-        await openChangeEntry(target, true);
+        if (!(await openChangeEntry(target, true))) { return false; }
         if (!isCurrent()) { return false; }
         if (!autoReveal) {
             void vscode.window.showInformationMessage(`Better Git: Opened Source Control for ${name}. Auto reveal is off, so expand its section manually.`);
@@ -3926,7 +3926,7 @@ const revealUndoneStageTransaction = async (transaction: StoredStageTransaction)
             // change inputs without closing a tab or moving keyboard focus.
             await vscode.commands.executeCommand("vscode.open", target.uri, { preview: true, preserveFocus: true });
         }
-        await openChangeEntry(target, true);
+        if (!(await openChangeEntry(target, true))) { return; }
         if (transaction.view?.fileUri === target.uri.toString()) {
             await restoreStageUndoView(transaction.view);
         }
@@ -4230,20 +4230,47 @@ const getEmptyTreeRef = async (uri: vscode.Uri): Promise<string | undefined> => 
     }
 };
 
-// Opens the diff for a single list entry on the correct (staged vs unstaged) side.
-const openChangeEntry = async (entry: FileChange, preserveFocus = false): Promise<void> => {
+// Open the requested review side; return false if newer review input superseded its preparation. — GPT-6.1 Sol
+const openChangeEntry = async (entry: FileChange, preserveFocus = false, beforeOpen?: () => boolean): Promise<boolean> => {
+    observeNavigationTab();
+    const generation = changeNavigationGeneration;
+    const group = vscode.window.tabGroups.activeTabGroup;
+    const tab = group.activeTab;
+    // Git/LFS reads must not own a tab transition: a manual choice during a slow read wins.
+    // Found and fixed by GPT-6.1 Sol.
+    const beginOpen = () => {
+        observeNavigationTab();
+        if (generation !== changeNavigationGeneration
+            || group !== vscode.window.tabGroups.activeTabGroup || tab !== group.activeTab) { return false; }
+        return beforeOpen?.() ?? true;
+    };
     rememberUnstagedReviewPosition(visibleEditorForActiveTab());
     // Capture BEFORE opening: the native first-hunk landing can create a fresh cache entry during open.
     // Treating that new entry as a prior visit would suppress first-visit backward EOF/last-hunk landing.
     const savedPosition = entry.staged || startingReviewFiles.has(entry.uri.toString())
         ? undefined : reviewFilePositions.get(entry.uri.toString());
     if (!entry.staged) {
+        // The original side of an unstaged image can also be an LFS pointer. Resolve its exact local
+        // image without staging the file or substituting its newer working copy. Keep ordinary Git
+        // opening when no local image is available. Found and fixed by GPT-6.1 Sol.
+        if (entry.status === GitStatus.MODIFIED || entry.status === GitStatus.TYPE_CHANGED) {
+            const repositoryRoot: string | undefined = repositoryForReviewUri(entry.uri)?.rootUri?.fsPath;
+            const original = toGitUri(entry.uri, entry.status === GitStatus.MODIFIED ? "~" : "HEAD");
+            const resolved = repositoryRoot ? await resolveStagedLfsImage(original, repositoryRoot) : original;
+            if (resolved.scheme !== original.scheme) {
+                if (!beginOpen()) { return false; }
+                await vscode.commands.executeCommand("vscode.diff", resolved, entry.uri, undefined, { preview: true, preserveFocus });
+                restoreRememberedReviewPosition(entry, savedPosition);
+                return true;
+            }
+        }
         // git.openChange does not accept editor options and takes keyboard
         // focus. Undo must keep SCM focus so the next Cmd+Z remains a stage
         // Undo. Mirror Git's ordinary working-tree resources with explicit
         // open options. Deleted files use the restored index: a staged new
         // file can be deleted on disk without ever having existed in HEAD.
         if (preserveFocus && entry.status !== undefined && entry.status < GitStatus.ADDED_BY_US) {
+            if (!beginOpen()) { return false; }
             const options = { preview: true, preserveFocus: true };
             if (entry.status === GitStatus.MODIFIED || entry.status === GitStatus.TYPE_CHANGED) {
                 const ref = entry.status === GitStatus.MODIFIED ? "~" : "HEAD";
@@ -4253,11 +4280,12 @@ const openChangeEntry = async (entry: FileChange, preserveFocus = false): Promis
                 await vscode.commands.executeCommand("vscode.open", resource, options);
             }
             restoreRememberedReviewPosition(entry, savedPosition);
-            return;
+            return true;
         }
         // Working-tree (unstaged) diff — git.openChange opens this side correctly, including untracked/new
         // files (it shows them as a plain editor, the same as clicking the row). Defensive fallback: if a
         // view genuinely can't be produced, open the file itself so the command never no-ops.
+        if (!beginOpen()) { return false; }
         try {
             await vscode.commands.executeCommand("git.openChange", entry.uri);
         } catch {
@@ -4284,7 +4312,7 @@ const openChangeEntry = async (entry: FileChange, preserveFocus = false): Promis
             }
         }
         restoreRememberedReviewPosition(entry, savedPosition);
-        return;
+        return true;
     }
     // Open the Index side directly. Briefly activating the working file makes native SCM Auto Reveal
     // expand Staged Changes and select a row, including during ordinary Next/Previous navigation.
@@ -4342,7 +4370,9 @@ const openChangeEntry = async (entry: FileChange, preserveFocus = false): Promis
         ]);
     }
     const title = `${entry.uri.path.split("/").pop()} (Index)`;
+    if (!beginOpen()) { return false; }
     await vscode.commands.executeCommand("vscode.diff", left, right, title, { preview: true, preserveFocus });
+    return true;
 };
 
 type PlainMergeConflictBlock = {
@@ -4471,7 +4501,7 @@ const openFirstFile = async (check: NavigationCheckpoint = noNavigationCheckpoin
             ? "next: no active file context -> picking first changed file (unstaged-first)"
             : "next: no active file context -> no unstaged changes; picking first staged file",
     );
-    await openNavigationTarget(target, check);
+    if (!(await openNavigationTarget(target, check))) { return; }
     await landChangeForForwardReview(target, check);
 };
 
@@ -4503,7 +4533,7 @@ const openLastFile = async (check: NavigationCheckpoint = noNavigationCheckpoint
             ? "previous: no active file context -> picking last changed file (unstaged-first)"
             : "previous: no active file context -> no unstaged changes; picking last staged file",
     );
-    await openNavigationTarget(target, check);
+    if (!(await openNavigationTarget(target, check))) { return; }
     // Symmetric with openPreviousFile (v1.2.15): openLastFile is only ever reached via a BACKWARD entry
     // (pressing previous when nothing is under review wraps to the LAST file — see goToPreviousDiff /
     // goToLastOrPreviousFile). If that last file is a genuinely-new plain-editor file, land at its BOTTOM so the
@@ -4613,7 +4643,7 @@ const openForwardNavigationTarget = async (
     startingReviewFiles.set(key, (startingReviewFiles.get(key) ?? 0) + 1);
     if (pendingReviewPosition?.view.fileUri === key) { pendingReviewPosition = undefined; }
     try {
-        await openNavigationTarget(entry, check, closeCurrent);
+        if (!(await openNavigationTarget(entry, check, closeCurrent))) { return; }
         trackUnstagedReviewPosition();
         await landChangeForForwardReview(entry, check, true);
         check();
@@ -4695,7 +4725,7 @@ const openNextFile = async (check: NavigationCheckpoint = noNavigationCheckpoint
     if (fromStart) { await openForwardNavigationTarget(target, check, !isPreview); }
     else {
         // Explicit file browsing is still a revisit. Only change-navigation rollover starts again.
-        await openNavigationTarget(target, check, !isPreview);
+        if (!(await openNavigationTarget(target, check, !isPreview))) { return; }
         await landChangeForForwardReview(target, check);
     }
 };
@@ -4753,7 +4783,7 @@ const openPreviousFile = async (check: NavigationCheckpoint = noNavigationCheckp
     }
 
     const isPreview = vscode.window.tabGroups.activeTabGroup.activeTab?.isPreview;
-    await openNavigationTarget(fileChanges[prevIndex], check, !isPreview);
+    if (!(await openNavigationTarget(fileChanges[prevIndex], check, !isPreview))) { return; }
 
     // BUG 5 FIX (v1.2.9 — backward rollover into a NEW file landed at its TOP and then skipped the whole file):
     // when navigating BACKWARD, a MODIFIED file lands at its LAST hunk (bottom) via compareEditor.previousChange,
@@ -6035,7 +6065,9 @@ const observeNavigationTab = (): void => {
             if (repo) { selectReviewWorktree(repo.rootUri); }
         }
         const previewOwner = ownedMouseStagePreview;
-        const delayedOwnedPreview = previewOwner?.request === latestMouseHoldRequest
+        // No held owner is not proof of an owned preview, even when both optional URIs are absent.
+        // Found and fixed by GPT-6.1 Sol.
+        const delayedOwnedPreview = !!previewOwner && previewOwner.request === latestMouseHoldRequest
             && currentReviewFileUri()?.toString() === previewOwner?.uri;
         if (!navigationOwnTabChange && !delayedOwnedPreview) {
             invalidateChangeNavigation(true, `active tab/group changed: ${tab?.label ?? "no tab"}`);
@@ -6045,9 +6077,11 @@ const observeNavigationTab = (): void => {
 
 // Only the actual close/open commands own a tab transition. Git reads and subsequent landing/scroll
 // waits remain cancellable; otherwise a slow diff could consume a manually chosen file as its target.
+// Return false on a superseded preparation so callers also skip their landing/viewport changes. — GPT-6.1 Sol
 const openNavigationTarget = async (entry: FileChange, check: NavigationCheckpoint, closeCurrent = false,
-    preserveFocus = false): Promise<void> => {
+    preserveFocus = false): Promise<boolean> => {
     check();
+    observeNavigationTab();
     // Explicit file commands are a new user intention, not part of a queued change burst.
     if (check === noNavigationCheckpoint) {
         invalidateChangeNavigation(true);
@@ -6056,9 +6090,13 @@ const openNavigationTarget = async (entry: FileChange, check: NavigationCheckpoi
     // pre-wrap view would otherwise be restored as a "revisit" and pin every later press at the old last change.
     if (departingReviewPosition?.fileUri === entry.uri.toString()) { departingReviewPosition = undefined; }
     const previousTab = closeCurrent ? vscode.window.tabGroups.activeTabGroup.activeTab : undefined;
-    navigationOwnTabChange = true;
     try {
-        await openChangeEntry(entry, preserveFocus);
+        const opened = await openChangeEntry(entry, preserveFocus, () => {
+            check();
+            navigationOwnTabChange = true;
+            return true;
+        });
+        if (!opened) { return false; }
         if (currentReviewFileUri()?.toString() === entry.uri.toString()) {
             confirmOpenedReview(entry.uri, entry.staged);
         }
@@ -6078,10 +6116,11 @@ const openNavigationTarget = async (entry: FileChange, check: NavigationCheckpoi
     if (currentReviewFileUri()?.toString() !== entry.uri.toString()) {
         // Opaque image tabs need the existing async path resolver.
         const shown = await currentReviewFileUriAsync();
-        if (shown?.toString() !== entry.uri.toString()) { invalidateChangeNavigation(); }
+        if (shown?.toString() !== entry.uri.toString()) { invalidateChangeNavigation(); return false; }
         else { confirmOpenedReview(entry.uri, entry.staged); }
     }
     check();
+    return true;
 };
 
 // The native change command has already wrapped (and recentered) the departing diff when Better Git learns that a
@@ -6758,7 +6797,7 @@ const presentStagedOnlyReview = async (stagedUris: readonly vscode.Uri[], check:
         if (!staged || vscode.window.tabGroups.activeTabGroup.activeTab !== tab || tab.isDirty) { return; }
         const view = captureActiveStageUndoView();
         // Keep SCM/editor focus where it was during this automatic side conversion.
-        await openNavigationTarget(staged, check, !tab.isPreview, true);
+        if (!(await openNavigationTarget(staged, check, !tab.isPreview, true))) { return; }
         const editor = visibleEditorForActiveTab();
         if (view && editor && currentReviewFileUri()?.toString() === staged.uri.toString()) {
             check();
@@ -6829,7 +6868,7 @@ const stageSelectedFilesAndAdvance = async (
     }
     const isPreview = vscode.window.tabGroups.activeTabGroup.activeTab?.isPreview;
     if (direction === "previous") {
-        await openNavigationTarget(target, check, activeWasSelected && !isPreview);
+        if (!(await openNavigationTarget(target, check, activeWasSelected && !isPreview))) { return true; }
         await landChangeForBackwardReview(target, check);
     } else { await openForwardNavigationTarget(target, check, activeWasSelected && !isPreview); }
     return true;
@@ -6913,7 +6952,7 @@ const stageCurrentFileAndAdvance = async (
     // so the mouse/keyboard/"+" stage-and-advance now inherits it for free, matching plain navigation.
     debugLog("stage-flow", `${direction}: opening next review file`);
     if (direction === "previous") {
-        await openNavigationTarget(targetUnstagedChange, check, !isPreview);
+        if (!(await openNavigationTarget(targetUnstagedChange, check, !isPreview))) { return; }
         // Stage-and-Previous is a cross-file backward transition too: land new files at EOF and tall diff hunks
         // at their last line, exactly like openPreviousFile/openLastFile.
         await landChangeForBackwardReview(targetUnstagedChange, check);

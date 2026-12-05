@@ -2407,3 +2407,12 @@ Each entry looks like:
 ---
 
 Release 1.2.131 passed the exact Marketplace verifier (VSIX SHA-256 `60b1a243dfa607dfb8b5ed55310b989130d7bf09044984b6f1446f4196fae5e0`). Unversioned Gallery installation retained the Marketplace UUID, gallery source and no pin. The Extensions view’s Restart Extensions action selected and activated 1.2.131, verified in Running Extensions and the debug activation line. The final seven-case Mini run exited zero.
+
+
+## 2026-12-05 — Unstaged LFS originals need the read-only image route too
+
+An unstaged modified image compares the index (`~`) with the working file. The index can contain an LFS pointer even when the working file is a valid PNG. Ordinary `git.openChange` then shows the native LFS-unavailable message on the original side. Resolve that original through the existing content-addressed local image provider, just as staged comparisons already do. Do not replace it with the working image, fetch an object, hydrate a file or change staging to make the preview work. Missing local bytes keep the native fallback; direct native SCM comparison clicks still use VS Code's own route.
+
+Image preparation is asynchronous. Keep it outside `navigationOwnTabChange`, check the captured tab/group and navigation generation immediately before dispatch, and propagate an aborted open so callers also skip their landing/viewport changes. A delayed owned preview requires an actual owner: optional absent request/URI values comparing equal are not ownership proof. Manual cancellation preserves the live held selection through the existing generation invalidation.
+
+Verified on the Mini with a real committed pointer, distinct valid original/working PNGs, a controlled cold LFS lookup interrupted by a manual file selection, explicit Stage plus exact-index Undo, and native renderer decoded-pixel/screenshot proof for both images. Preview left the index tree, status and working bytes unchanged. Test harness failures and source-pinned receipts are retained under the owning chat's `better-git-play-speed-20261205` evidence; this is separate from the rejected image-staging policy and its completed reversal.
