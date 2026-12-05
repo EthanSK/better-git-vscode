@@ -2419,3 +2419,6 @@ Verified on the Mini with a real committed pointer, distinct valid original/work
 
 
 When packaging from a Fleet snapshot, include the previously shipped `docs/` inputs and keep compiler/package logs under an excluded output path. Audit the actual VSIX file list before installation/publication. A successful archive/build check does not prove the archive contains only intended extension files; the packaging recipe must not silently omit the existing docs or include its own logs. The 1.6.1 local trial was superseded before activation/publication after this archive audit; its runtime image proof remains valid for unchanged runtime bytes.
+
+
+For a pending local extension update, use the Extensions view's actual **Restart Extensions** button. In the verified default-profile update, **Developer: Restart Extension Host** restarted a host but kept its cached 1.6.0 extension descriptor even though 1.6.2 was correctly installed on disk. The native pending-update button then activated 1.6.2 in the same working window and retained its file/caret view. Check the running activation version; the CLI registry and a restarted PID alone do not prove adoption.
