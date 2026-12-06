@@ -323,8 +323,8 @@ let stageTransactionObserver: StageTransactionObserver | undefined;
 let stageHistoryLog: StageTransactionHistoryLog | undefined;
 let stageUndoQueue: Promise<void> = Promise.resolve();
 let stageAttemptSequence = 0;
-// Git's getRepository(Uri) sorts its own repository array in place by path
-// length. SCM's discovery order does not change: retain the open-event order.
+// Git's getRepository(Uri) sorts its own repository array in place by path length.
+// Keep an event-order fallback; explicit links refresh the native registration hint below.
 const repositoryDiscoveryOrder = new Map<string, number>();
 let nextRepositoryDiscoveryOrder = 0;
 const startIndexTransitionObservation = async (context: vscode.ExtensionContext): Promise<void> => {
@@ -3695,7 +3695,7 @@ const revealCollapsedWorktree = async (
     await executeScmTreeCommand("manual", "list.focusFirst");
     if (!await pause(50)) { return false; }
     const order = vscode.workspace.getConfiguration("scm").get<string>("repositories.sortOrder", "discovery time");
-    const ordered = [...repositories];
+    let ordered = [...repositories];
     if (order === "name" || order === "path") {
         const label = (repo: any): string => {
             const folder = vscode.workspace.getWorkspaceFolder(repo.rootUri);
@@ -3706,6 +3706,9 @@ const revealCollapsedWorktree = async (
     } else {
         ordered.sort((a, b) => (repositoryDiscoveryOrder.get(a.rootUri.toString()) ?? Number.MAX_SAFE_INTEGER)
             - (repositoryDiscoveryOrder.get(b.rootUri.toString()) ?? Number.MAX_SAFE_INTEGER));
+        // Providers may register before Git announces late/warmed repositories as open. Refresh the
+        // same read-only hint for this link, rather than freezing the startup snapshot/event order.
+        ordered = repositoriesInScmRegistrationOrder(ordered, vscode.extensions.getExtension("vscode.git")?.exports);
     }
     const index = ordered.findIndex(candidate => candidate.rootUri.toString() === repository.rootUri.toString());
     if (index < 0) { return false; }
@@ -4200,8 +4203,13 @@ const findCurrentIndex = (fileChanges: FileChange[], active: ActiveChange): numb
 // real fs path + a git ref. Needed to open the STAGED (index) diff of a file directly, because
 // git.openChange(fileUri) resolves a plain file uri to the WORKING-TREE resource whenever one exists
 // (getSCMResource prefers workingTreeGroup) — so it can't reach the staged side of a partially-staged file.
-const toGitUri = (uri: vscode.Uri, ref: string): vscode.Uri => {
-    return uri.with({ scheme: "git", path: uri.path, query: JSON.stringify({ path: uri.fsPath, ref }) });
+const toGitUri = (uri: vscode.Uri, ref: string, hasStagedReviewIdentity = false): vscode.Uri => {
+    // Native SCM now also matches multiDiffEditorModifiedUri, including an ordinary git: Index URI.
+    // Give Better Git's staged preview its own identity so sidebar reveal keeps Staged folded. The Git
+    // provider reads the same path/ref and ignores the extra query field; no content or index changes.
+    // Found and fixed by GPT-6.1 Sol, 2026-12-06.
+    return uri.with({ scheme: "git", path: uri.path,
+        query: JSON.stringify({ path: uri.fsPath, ref, ...(hasStagedReviewIdentity ? { betterGitStagedReview: true } : {}) }) });
 };
 
 // The git "empty tree" object id — `git show <empty-tree>:<path>` resolves to an empty buffer instead of
@@ -4344,11 +4352,11 @@ const openChangeEntry = async (entry: FileChange, preserveFocus = false, beforeO
     if (entry.status === GitStatus.INDEX_ADDED || entry.status === GitStatus.INTENT_TO_ADD) {
         // Newly-staged / intent-to-add file: nothing at HEAD. Use the empty tree as the (empty) original side.
         left = emptyTreeRef ? toGitUri(entry.uri, emptyTreeRef) : toGitUri(entry.uri, "HEAD");
-        right = toGitUri(entry.uri, ""); // "" ref => the index/staged content (git show :path)
+        right = toGitUri(entry.uri, "", true); // "" ref => the index/staged content (git show :path)
     } else if (entry.status === GitStatus.INDEX_DELETED) {
         // Staged deletion: nothing in the index. Diff HEAD content against the empty tree (fully removed).
         left = toGitUri(entry.uri, "HEAD");
-        right = emptyTreeRef ? toGitUri(entry.uri, emptyTreeRef) : toGitUri(entry.uri, "");
+        right = emptyTreeRef ? toGitUri(entry.uri, emptyTreeRef, true) : toGitUri(entry.uri, "", true);
     } else {
         // INDEX_MODIFIED / INDEX_RENAMED / INDEX_COPIED / TYPE_CHANGED (and any unknown staged status): both
         // sides exist. CRITICAL for RENAME/COPY (the "R doesn't work" bug): the HEAD blob lives at the
@@ -4356,7 +4364,7 @@ const openChangeEntry = async (entry: FileChange, preserveFocus = false, beforeO
         // found" and the diff never opens. entry.originalUri is the old path (and equals uri for non-renames),
         // so it's the correct HEAD side for every case.
         left = toGitUri(entry.originalUri ?? entry.uri, "HEAD");
-        right = toGitUri(entry.uri, ""); // index content at the (new) path
+        right = toGitUri(entry.uri, "", true); // index content at the (new) path
     }
     // A staged LFS image is a pointer in Git. VS Code intentionally refuses to render that pointer in its
     // media preview, even when the exact image is already present in local LFS storage. Swap only locally
@@ -6774,8 +6782,8 @@ const fileChangeKey = (change: FileChange): string => change.uri.toString();
 // later editor changes, when Source Control becomes visible and when any repository opens or closes.
 // After Better Git stages a worktree's final unstaged file, its retained working view is staged-only,
 // so an unrelated later event (for example a new Codex worktree) expanded Staged Changes and selected
-// that row. Present the same file's staged (Index) review instead: its git: side never matches an SCM
-// row, the review stays in this worktree, and the staged badge shows nothing unstaged remains.
+// that row. Present the same file's staged (Index) review with Better Git's own query identity instead:
+// it does not match an SCM row, stays in this worktree, and its badge shows nothing unstaged remains.
 // Only a clean, still-active view of a file this command staged changes; a partially staged file keeps
 // its view because Auto Reveal already prefers its Changes row. The stage and Undo receipt are already
 // complete: presentation failure or newer input must not alter that transaction's result.

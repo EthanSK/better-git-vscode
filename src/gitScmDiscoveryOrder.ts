@@ -1,3 +1,4 @@
+// Read-only compatibility hint for matching Git roots to native SCM header order; selection verifies it.
 interface RepositoryRoot {
     rootUri: { toString(): string };
 }
@@ -5,7 +6,7 @@ interface RepositoryRoot {
 /**
  * Git's API repository array can already be sorted by path length when we
  * activate. Its SCM registration handles retain the actual creation order.
- * This optional adapter only seeds our existing open/close-event ordering;
+ * This optional adapter seeds and refreshes our existing open/close-event ordering;
  * native selection still verifies the exact root before any group operation.
  */
 export const repositoriesInScmRegistrationOrder = <T extends RepositoryRoot>(
@@ -20,7 +21,10 @@ export const repositoriesInScmRegistrationOrder = <T extends RepositoryRoot>(
         const handles = new Map<string, number>();
         const usedHandles = new Set<number>();
         for (const repository of native) {
-            const sourceControl = repository?.sourceControl;
+            // VS Code 1.149 wraps the native source control. Reading only the old direct shape lost
+            // every handle and fell back to Git's reordered array, leaving the link's fold unfinished.
+            // Found and fixed by GPT-6.1 Sol, 2026-12-06.
+            const sourceControl = repository?.sourceControl?.sourceControl ?? repository?.sourceControl;
             const handle = sourceControl?.handle;
             if (!Number.isSafeInteger(handle) || handle < 0 || !sourceControl?.rootUri) { continue; }
             const root = sourceControl.rootUri.toString();

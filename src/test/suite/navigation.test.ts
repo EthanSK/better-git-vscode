@@ -1177,6 +1177,11 @@ suite('SCM change navigation E2E', () => {
 		await extensionApi.whenReviewDecorationSettled();
 		const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
 		assert.ok(input instanceof vscode.TabInputTextDiff && input.modified.scheme === 'git');
+		assert.strictEqual(JSON.parse(input.modified.query).betterGitStagedReview, true,
+			'Better Git Index previews keep a distinct identity from native SCM multi-diff resources');
+		assert.notStrictEqual(input.modified.toString(), toGitUri(uri, '').toString());
+		assert.deepStrictEqual(Buffer.from(await vscode.workspace.fs.readFile(input.modified)), fs.readFileSync(uri.fsPath),
+			'the guarded URI serves the exact staged bytes through the normal Git provider');
 		assert.strictEqual(activeTabPath(), uri.path);
 		const stagedEditor = visibleEditorFor(input.modified)!;
 		assert.deepStrictEqual(stagedEditor.selections, selections, 'staging in place keeps the selection');

@@ -204,7 +204,9 @@ async function key(key, code, virtualKey, modifiers = 0) {
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: virtualKey, modifiers });
 }
 try {
-    await until(() => fs.existsSync(path.join(root, 'ready.json')), Boolean, 'extension readiness', 45_000);
+    // A cold 1.149 host under build contention reached extension startup at the old 45-second limit.
+    // Wait for actual readiness within a bounded test deadline; this adds no product or input delay.
+    await until(() => fs.existsSync(path.join(root, 'ready.json')), Boolean, 'extension readiness', 90_000);
     const target = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter(t =>
         t.type === 'page' && t.title.includes('[Extension Development Host]') && t.title.includes('native-worktree (Workspace)') && t.url.startsWith('vscode-file:')),
     targets => targets.length === 1, 'owned native workbench');
@@ -534,8 +536,9 @@ try {
             }
             await until(() => evaluate(rowsExpression), rows => rows.some(row => row.aria === 'Staged Changes' && row.expanded === 'true'), mode + ': manual Staged expansion');
             await capture('staged-group-' + mode + '-manual');
-            // File decorations are CSS pseudo-elements, not textContent or the row's ARIA label.
-            await until(() => evaluate(`(()=>{const row=[...document.querySelectorAll('[role="treeitem"]')].find(r=>r.getAttribute('aria-label')?.startsWith('a.txt,'));return row&&[row,...row.querySelectorAll('*')].some(n=>['::before','::after'].some(p=>getComputedStyle(n,p).content.includes('🧯')));})()`), Boolean, mode + ': staged row paints the extinguisher');
+            // Native versions paint decorations as text or CSS pseudo-elements. Require a rendered
+            // element in either shape; the row's accessibility label alone does not prove visible paint.
+            await until(() => evaluate(`(()=>{const row=[...document.querySelectorAll('[role="treeitem"]')].find(r=>r.getAttribute('aria-label')?.startsWith('a.txt,'));return row&&[row,...row.querySelectorAll('*')].some(n=>{const r=n.getBoundingClientRect(),s=getComputedStyle(n);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'&&([...n.childNodes].some(t=>t.nodeType===Node.TEXT_NODE&&t.textContent.includes('🧯'))||['::before','::after'].some(p=>getComputedStyle(n,p).content.includes('🧯')));});})()`), Boolean, mode + ': staged row paints the extinguisher');
             await request('command', {command:'workbench.action.closeSidebar'});
             await request('command', {command:'workbench.view.scm'});
             await pause(200);

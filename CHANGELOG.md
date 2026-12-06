@@ -1,5 +1,10 @@
 # Change Log
 
+## 1.6.3
+
+- Fold the requested worktree’s Staged Changes with the current VS Code Git layout, including repositories discovered after startup.
+- Keep Better Git’s Index previews from reopening Staged Changes when Source Control becomes visible.
+
 ## 1.6.2
 
 - Show the exact locally stored original image when reviewing an unstaged Git LFS image change. Previewing keeps the index and working image unchanged.
