@@ -30,6 +30,7 @@ const testTreeSort = process.argv.includes('--selected-tree-sort');
 const testStatusSort = process.argv.includes('--selected-status-sort');
 const testClickedReview = testSelectedStart || testNameSort || testToolbarSort || testTreeSort || testStatusSort;
 const testHeldClick = process.argv.includes('--held-click');
+const testHeldEntry = process.argv.includes('--held-entry');
 const testMergeLink = process.argv.includes('--merge-link');
 const testNoUnstaged = process.argv.includes('--no-unstaged');
 const testStageReveal = process.argv.includes('--stage-reveal');
@@ -101,7 +102,7 @@ fs.writeFileSync(workspace, JSON.stringify({ folders: (testSingleRepository ? [r
     // binding while still reporting hardware key code 7 to the release monitor.
     ...(testStagedGroupGuard ? { 'better-git-vscode.revealStagedInSourceControl': true } : {}), // legacy profile
     'better-git-vscode.dvorakMode': testKeyboardRepeat,
-    'better-git-vscode.debugLogging': testLookahead || testUsage || testKeyboardRepeat || process.env.BGV_NATIVE_DEBUG === '1',
+    'better-git-vscode.debugLogging': testLookahead || testUsage || testKeyboardRepeat || testHeldEntry || process.env.BGV_NATIVE_DEBUG === '1',
 } }));
 const profile = path.join(root, 'profile');
 fs.mkdirSync(path.join(profile, 'User'), { recursive: true });
@@ -120,7 +121,7 @@ const log = fs.openSync(path.join(evidence, 'native-worktree.log'), 'w');
 const child = spawn(executable, [workspace, `--user-data-dir=${profile}`, `--extensions-dir=${path.join(root, 'extensions')}`,
     `--extensionDevelopmentPath=${extensionRoot}`, `--extensionTestsPath=${path.join(extensionRoot, 'scripts/worktree-native-test-driver.cjs')}`,
     `--remote-debugging-port=${port}`, '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-telemetry'],
-{ env: { ...process.env, BGV_SWITCH_ROOT: root, BGV_LINK_RECEIPT_TEST: testLinkReceipt ? '1' : '', BGV_WORKTREE_USAGE_TEST: testUsage ? '1' : '', BGV_SCM_FOCUS_TRACE_TEST: testBackgroundPeers ? '1' : '', BGV_NATIVE_SINGLE: testSingleRepository ? '1' : '', BGV_EARLY_HANDOFF_TEST: testEarlyHandoff ? '1' : '', BGV_PREORDERED_API_TEST: testPreorderedApi ? '1' : '' }, stdio: ['ignore', log, log] });
+{ env: { ...process.env, BGV_SWITCH_ROOT: root, BGV_LINK_RECEIPT_TEST: testLinkReceipt ? '1' : '', BGV_WORKTREE_USAGE_TEST: testUsage ? '1' : '', BGV_SCM_FOCUS_TRACE_TEST: testBackgroundPeers ? '1' : '', BGV_NATIVE_SINGLE: testSingleRepository ? '1' : '', BGV_EARLY_HANDOFF_TEST: testEarlyHandoff ? '1' : '', BGV_PREORDERED_API_TEST: testPreorderedApi ? '1' : '', BGV_HELD_ENTRY_TEST: testHeldEntry ? '1' : '' }, stdio: ['ignore', log, log] });
 let socket;
 let activationMonitor;
 let nextRequest = 0;
@@ -253,7 +254,150 @@ try {
         }
         await until(() => request('state'), state => state.focused, 'native window focus');
     }
-    if (testClickedReview) {
+    if (testHeldEntry) {
+        const baseline = roots.map(repo => git(repo, 'status', '--porcelain=v1'));
+        const inputEvents = () => JSON.parse(fs.readFileSync(path.join(root, 'held-input-events.json'), 'utf8'));
+        // Native combined badges use a text span; a lone Better Git badge can use CSS generated
+        // content. Scope both rendered forms to the exact SCM resource, never just its hover label.
+        const badgePaint = badge => evaluate(`[...document.querySelectorAll('[role="treeitem"] .resource')].some(row => {
+            const label=row.querySelector('.monaco-icon-label[aria-label]');
+            if(!label?.getAttribute('aria-label').startsWith(${JSON.stringify(path.join(roots[1],'a.txt')+' •')})) return false;
+            return [row,...row.querySelectorAll('*')].some(el=>{
+                const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+                return r.width>0 && r.height>0 && s.visibility!=='hidden' && s.display!=='none'
+                    && ([...el.childNodes].some(n=>n.nodeType===Node.TEXT_NODE && n.textContent.includes(${JSON.stringify(badge)}))
+                        || ['::before','::after'].some(p=>getComputedStyle(el,p).content.includes(${JSON.stringify(badge)})));
+            }); })`);
+        const eyePaint = () => badgePaint('👀');
+        const timings = [];
+        const key = async (number, modifiers) => {
+            const event = {key:'F'+number,code:'F'+number,windowsVirtualKeyCode:111+number,modifiers};
+            await send('Input.dispatchKeyEvent', {type:'keyDown',...event});
+            await send('Input.dispatchKeyEvent', {type:'keyUp',...event});
+        };
+        for (const source of ['corsair','razer']) for (const direction of ['next','previous']) {
+            const downModifiers = source==='corsair' ? 14 : 3;
+            const readyModifiers = source==='corsair' ? 7 : 12;
+            const releaseModifiers = source==='corsair' ? 6 : 12;
+            const downKey = direction==='next' ? 13 : 17;
+            const releaseKey = direction==='next' ? 18 : 19;
+            for (const ending of ['held','early-long','early-short']) {
+                await request('open',{repo:0});
+                await request('hold-status',{repo:1});
+                const traceStart = inputEvents().length;
+                const opening = request('open',{repo:1});
+                await until(()=>JSON.parse(fs.readFileSync(path.join(root,'handoff-events.json'),'utf8')),
+                    events=>events.includes('status-start'),'target status is blocked');
+                const timing = {source,direction,ending,dispatchAt:Date.now()};
+                try {
+                    await key(downKey,downModifiers);
+                    const down = await until(()=>inputEvents().slice(traceStart), events=>events.some(e=>e.message.includes('button down.')),
+                        'real workbench binding dispatches held input');
+                    timing.receiverAt=down.find(e=>e.message.includes('button down.')).at;
+                    if(ending!=='early-short') {
+                        await pause(200); // Model optional tap/hold; this is not a receiver delay.
+                        await key(20,readyModifiers);
+                        await until(()=>inputEvents().slice(traceStart),events=>events.some(e=>e.message.includes('readiness retained')),
+                            'readiness is retained while target status is blocked');
+                    }
+                    if(ending==='early-long') await key(releaseKey,releaseModifiers);
+                    if(ending==='early-short') { await key(14,releaseModifiers); await key(15,source==='corsair'?7:12); }
+                    if(ending!=='held') await until(()=>inputEvents().slice(traceStart),events=>events.some(e=>e.message.includes('Waiting hold retired')),
+                        'release retires input before loading can finish');
+                } finally { fs.writeFileSync(path.join(root,'release-status'),'release'); }
+                const paint = ending==='held' ? until(eyePaint,Boolean,'Eyes badge is actually painted').then(()=>Date.now()) : undefined;
+                await opening;
+                timing.linkSettledAt=Date.now();
+                if(paint) {
+                    try { timing.paintedAt=await paint; }
+                    catch(error) {
+                        fs.writeFileSync(path.join(evidence,'held-entry-failed-state.json'),JSON.stringify(await request('state'),null,2));
+                        fs.writeFileSync(path.join(evidence,'held-entry-failed-dom.json'),JSON.stringify(await evaluate(`
+                            [...document.querySelectorAll('[role="treeitem"]')].map(row=>({html:row.outerHTML,
+                                styles:[row,...row.querySelectorAll('*')].map(el=>({class:el.className,
+                                    before:getComputedStyle(el,'::before').content,after:getComputedStyle(el,'::after').content,
+                                    background:getComputedStyle(el).backgroundImage}))}))`),null,2));
+                        await capture('held-entry-failed');
+                        throw error;
+                    }
+                }
+                await request('settle-navigation');
+                const state=await request('state');
+                assert.equal(state.activeTabResource,path.join(roots[1],'a.txt'));
+                assert.equal(state.badge,ending==='held'?'👀':'🔥🔥');
+                if(ending!=='held') {
+                    try {
+                        await until(()=>badgePaint('🔥🔥'),Boolean,'early release paints only the normal review badge');
+                        assert.equal(await eyePaint(),false,'early release cannot leave painted Eyes on the SCM destination');
+                    } catch(error) {
+                        fs.writeFileSync(path.join(evidence,'early-release-failed-state.json'),JSON.stringify({source,direction,ending,state:await request('state')},null,2));
+                        fs.writeFileSync(path.join(evidence,'early-release-failed-dom.json'),JSON.stringify(await evaluate(`[...document.querySelectorAll('[role="treeitem"]')].map(row=>({text:row.textContent,html:row.outerHTML}))`),null,2));
+                        await capture('early-release-failed');
+                        throw error;
+                    }
+                }
+                assert.deepEqual(roots.map(repo=>git(repo,'status','--porcelain=v1')),baseline,'waiting never stages or edits');
+                await capture(`held-entry-${source}-${direction}-${ending}`);
+                if(ending==='held') { await key(releaseKey,releaseModifiers); await request('stage-settled'); }
+                assert.deepEqual(roots.map(repo=>git(repo,'status','--porcelain=v1')),baseline,'Eyes release keeps the unseen preview unstaged');
+                const rows=await evaluate(rowsExpression);
+                assert.equal(rows.find(r=>r.aria==='Staged Changes')?.expanded,'false','hold preserves the completed staged-collapse fix');
+                timings.push({...timing,events:inputEvents().slice(traceStart)});
+            }
+        }
+        // Exercise the new source-tagged adapter through its contributed workbench chords, with
+        // two real saved stages: one explicit Undo must leave the older receipt untouched.
+        const undoChecks=[];
+        for (const source of ['corsair','razer']) for (const direction of ['next','previous']) {
+            await request('open',{repo:1});
+            for(const file of ['a.txt','b.txt']) {
+                await request('working',{repo:1,file});
+                await request('command',{command:'better-git-vscode.stage-current-file'});
+            }
+            const staged=git(roots[1],'write-tree');
+            for(const invalid of [undefined,'wand','keyboard',source]) {
+                await request('command',{command:'better-git-vscode.cancel-mouse-hold-and-undo',args:[invalid]});
+            }
+            assert.equal(git(roots[1],'write-tree'),staged,'no owner cannot Undo history');
+            await request('working',{repo:1,file:'c.txt'});
+            if(process.platform==='darwin') {
+                execFileSync('/usr/bin/osascript',['-l','JavaScript','-e',
+                    "ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.apple.finder').objectAtIndex(0).activateWithOptions(2);"]);
+                await until(()=>request('state'),state=>!state.focused,'fixture Code is actually background');
+                await request('command',{command:'better-git-vscode.cancel-mouse-hold-and-undo',args:[source]});
+                assert.equal(git(roots[1],'write-tree'),staged,'background adapter cannot Undo');
+                execFileSync('/usr/bin/osascript',['-l','JavaScript','-e',
+                    `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${child.pid}).activateWithOptions(2);`]);
+            }
+            await send('Page.bringToFront');
+            const dispatchedAt=Date.now();
+            await key(direction==='next'?13:17,source==='corsair'?14:3);
+            await key(20,source==='corsair'?7:12); // Immediate default: no artificial 200 ms pause.
+            await request('settle-navigation');
+            assert.equal((await request('state')).focused,true);
+            assert.equal((await request('state')).badge,'👀','immediate entry after actual app focus paints Eyes');
+            await key(16,source==='corsair'?3:7); // Wrong source is inert.
+            await request('stage-settled');
+            assert.equal(git(roots[1],'write-tree'),staged);
+            await key(16,source==='corsair'?7:3);
+            await key(16,source==='corsair'?7:3); // Duplicate cannot become a second Undo.
+            await key(15,source==='corsair'?7:12);
+            await request('stage-settled');
+            assert.equal(git(roots[1],'diff','--cached','--name-only').trim(),'a.txt\nstaged.txt');
+            await key(direction==='next'?18:19,source==='corsair'?6:12);
+            await request('stage-settled');
+            assert.equal(git(roots[1],'diff','--cached','--name-only').trim(),'a.txt\nstaged.txt','release after explicit Undo is inert');
+            await request('command',{command:'better-git-vscode.undo-last-stage-and-advance'});
+            await request('stage-settled');
+            assert.deepEqual(roots.map(repo=>git(repo,'status','--porcelain=v1')),baseline,'ordinary Undo restores the remaining stage exactly');
+            await capture(`explicit-undo-${source}-${direction}`);
+            undoChecks.push({source,direction,dispatchedAt,completedAt:Date.now(),indexRestored:true});
+        }
+        fs.writeFileSync(path.join(evidence,'explicit-undo-checks.json'),JSON.stringify(undoChecks,null,2));
+        fs.writeFileSync(path.join(evidence,'held-entry-timings.json'),JSON.stringify({timings,paintPollResolutionMs:50,
+            physicalInput:false,scope:'Actual workbench keybindings; synthetic semantic down/readiness/release, not HID or Karabiner classification'},null,2));
+        console.log('BETTER_GIT_HELD_ENTRY_NATIVE_VERIFIED checks=16 sources=2 directions=2 index=unchanged');
+    } else if (testClickedReview) {
         await request('open', {repo: 1});
         await request('settle-worktree');
         if (testStatusSort) {
@@ -1517,6 +1661,9 @@ try {
     }
     }
 } finally {
+    if(testHeldEntry && fs.existsSync(path.join(root,'held-input-events.json'))) {
+        fs.copyFileSync(path.join(root,'held-input-events.json'),path.join(evidence,'held-input-events.json'));
+    }
     if (fs.existsSync(path.join(root, 'ready.json'))) { await request('stop').catch(() => {}); }
     activationMonitor?.kill('SIGTERM');
     socket?.close();

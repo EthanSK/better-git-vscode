@@ -4855,6 +4855,76 @@ suite('SCM change navigation E2E', () => {
 		}
 	}
 
+    for (const source of ['corsair', 'razer']) {
+        for (const direction of ['next', 'previous']) {
+            test(`explicit immediate-Eyes Undo consumes exactly one stage for ${source} ${direction}`, async () => {
+                const config = vscode.workspace.getConfiguration('better-git-vscode');
+                const previous = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
+                await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+                try {
+                    for (const name of ['undo_older.txt', 'undo_latest.txt', 'undo_preview.txt']) { write(name, name); }
+                    await refreshUntil(() => ['undo_older.txt', 'undo_latest.txt', 'undo_preview.txt'].every(isUntracked), 'explicit Undo files');
+                    for (const name of ['undo_older.txt', 'undo_latest.txt']) {
+                        await openPlainAt(name, 0);
+                        await vscode.commands.executeCommand('better-git-vscode.stage-current-file');
+                    }
+                    const staged = git('write-tree');
+                    for (const invalid of [undefined, null, 'wand', 'keyboard', {}, source]) {
+                        await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold-and-undo', invalid);
+                    }
+                    assert.strictEqual(git('write-tree'), staged, 'missing owner and invalid input never become global Undo');
+                    await openPlainAt('undo_preview.txt', 0);
+                    const hold = { source, direction, initialMode: 'changes' };
+                    await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+                    await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+                    assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri('undo_preview.txt')), '👀');
+                    await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold-and-undo', source, 'extra');
+                    assert.strictEqual(git('write-tree'), staged, 'extra arguments cannot consume a valid hold');
+                    await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold-and-undo', source === 'corsair' ? 'razer' : 'corsair');
+                    assert.strictEqual(git('write-tree'), staged, 'the other mouse cannot consume this hold or its history');
+                    await Promise.all([
+                        vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold-and-undo', source),
+                        vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold-and-undo', source),
+                        vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', { source, terminal: true }),
+                    ]);
+                    assert.strictEqual(git('diff --cached --name-only'), 'undo_older.txt', 'duplicate quick chord consumes exactly the latest receipt');
+                    assert.strictEqual(activeTabPath(), wsUri('undo_latest.txt').path);
+                    await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+                    await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+                    await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold-and-undo', source);
+                    assert.strictEqual(git('diff --cached --name-only'), 'undo_older.txt', 'late readiness, release and explicit Undo remain inert');
+                    assert.strictEqual(fs.readFileSync(wsUri('undo_preview.txt').fsPath, 'utf8'), 'undo_preview.txt');
+                    await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+                    assert.strictEqual(git('diff --cached --name-only'), '', 'ordinary Undo still owns the earlier receipt');
+                } finally {
+                    await config.update('experimentalMouseHoldNavigateOnButtonDown', previous, vscode.ConfigurationTarget.Global);
+                }
+            });
+            test(`untouched immediate Eyes quick release stays unstaged for ${source} ${direction}`, async () => {
+                const config = vscode.workspace.getConfiguration('better-git-vscode');
+                const previous = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
+                await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+                try {
+                    write('immediate_preview.txt', 'unreviewed');
+                    await refreshUntil(() => isUntracked('immediate_preview.txt'), 'immediate Eyes preview');
+                    await openPlainAt('immediate_preview.txt', 0);
+                    const hold = { source, direction, initialMode: 'changes' };
+                    const before = git('write-tree');
+                    await Promise.all([
+                        vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold),
+                        vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source),
+                        vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold),
+                        vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', { source, terminal: true }),
+                    ]);
+                    assert.strictEqual(git('write-tree'), before, 'normal modern finish excludes the untouched preview without a cancel shim');
+                    assert.strictEqual(activeTabPath(), wsUri('immediate_preview.txt').path);
+                } finally {
+                    await config.update('experimentalMouseHoldNavigateOnButtonDown', previous, vscode.ConfigurationTarget.Global);
+                }
+            });
+        }
+    }
+
 	// The live Agentic Mouse Karabiner rules emit the chord's Undo key BARE (it reaches Better Git through the
 	// user's plain `f16` keybinding), between the source-tagged F14 and F15. Dispatch the chord without awaiting
 	// each command so the extension sees the same synchronous input order as real keybinding delivery.

@@ -1,5 +1,11 @@
 # Change Log
 
+## 1.7.0
+
+- Retain a held mouse review while its selected worktree loads, then start on that worktree. Releasing before it is ready leaves files unstaged.
+- Support immediate Eyes entry and its deliberate quick Undo with the matching Agentic Mouse update. The companion owns the optional old tap behavior; Better Git adds no hold delay.
+- Keep ignored loading-time wheel input from setting the next Eyes Play pace.
+
 ## 1.6.3
 
 - Fold the requested worktree’s Staged Changes with the current VS Code Git layout, including repositories discovered after startup.

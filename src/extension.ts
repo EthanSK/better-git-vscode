@@ -76,11 +76,14 @@ const repositoryForReviewUri = (uri: vscode.Uri | undefined) => uri
 const belongsToReviewWorktree = (uri: vscode.Uri): boolean =>
     !selectedReviewRoot || repositoryForReviewUri(uri)?.rootUri.toString() === selectedReviewRoot.toString();
 
-const selectReviewWorktree = (root: vscode.Uri): void => {
+const selectReviewWorktree = (root: vscode.Uri, preserveOpeningHold = false): void => {
     if (selectedReviewRoot?.toString() === root.toString()) { return; }
     selectedReviewRoot = root;
     reviewWorktreeGeneration++;
-    invalidateChangeNavigation(false, "review worktree changed");
+    const request = latestMouseHoldRequest;
+    const keep = preserveOpeningHold && request?.active && request.awaitingView
+        && request.awaitingView.link === openingReviewRoot ? request : undefined;
+    invalidateChangeNavigation(false, "review worktree changed", keep);
     debugLog("nav", `Selected review worktree: ${root.fsPath}`);
 };
 const reviewFilePositions = new ReviewFilePositions();
@@ -221,6 +224,10 @@ type MouseHoldRequest = MouseHoldChordState & {
     wandReviewMode?: "changes" | "files";
     keyboardReviewMode?: KeyboardReviewMode;
     keyboardExcludePreview?: boolean;
+    // Ethan: capture the press immediately, even when its Worktree view still has to open.
+    // The link resumes this same capture in the existing navigation queue; never replay wheel input.
+    awaitingView?: { readonly link: vscode.Uri; readonly capture: (check: NavigationCheckpoint) => Promise<void> };
+    hasPendingViewCapture?: boolean;
 };
 type ActiveMouseStageSelection = MouseStageSelection<FileChange> & { request?: MouseHoldRequest };
 type MouseReviewView = {
@@ -231,6 +238,7 @@ type MouseReviewView = {
 };
 const mouseHoldRequests = new Map<MouseReviewSource, MouseHoldRequest>();
 let latestMouseHoldRequest: MouseHoldRequest | undefined;
+let settleOpeningMouseHold: (link: vscode.Uri, ready: boolean) => Promise<void> = async () => undefined;
 let clearStageHoldFeedbackRequest: (source?: MouseReviewSource) => void = () => undefined;
 let prepareStageHoldReleaseRequest: (source: MouseReviewSource, request: MouseHoldRequest) => void = () => undefined;
 let setStagePreviewModeRequest: (source: MouseReviewSource, enabled: boolean) => void = () => undefined;
@@ -678,6 +686,13 @@ const runUndoCommand = (): Promise<void> => {
     stageUndoQueue = result.catch(() => undefined);
     return result;
 };
+
+// Both legacy pre-ready Undo and immediate Eyes' explicit quick Undo consume the same cancellation
+// and exact saved-stage owner. A failed view restoration must not swallow a deliberate Undo.
+const undoAfterCancelledMouseHold = (cancelled: Promise<void>): Promise<void> => cancelled.then(runUndoCommand, error => {
+    mouseDebug(`Cancel chord restoration failed before Undo: ${String(error)}`);
+    return runUndoCommand();
+});
 
 // ──────────────────────────────────────────────────────────────────────────────────────────
 // EXPERIMENTAL SOURCE CONTROL TREE-STATE MANAGEMENT (v1.2.31, default OFF)
@@ -1136,12 +1151,28 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             return begun;
         }),
         vscode.commands.registerCommand("better-git-vscode.finish-mouse-navigation-hold", (args: unknown) => stageMouseNavigationOrigin(args, true)),
+        vscode.commands.registerCommand("better-git-vscode.cancel-mouse-hold-and-undo", (...args: unknown[]) => {
+            // Ethan's immediate Eyes starts ready on down. The sender classifies the deliberate second
+            // adjacent press without a timer; readiness can no longer distinguish quick Undo from cancel.
+            // This hidden adapter requires the exact live physical owner, never an untagged/global Undo.
+            const [source] = args;
+            if (args.length !== 1 || (source !== "corsair" && source !== "razer") || !vscode.window.state.focused) { return; }
+            const request = mouseHoldRequests.get(source);
+            if (!request?.active || request !== latestMouseHoldRequest || request.releaseQueued || request.shortReleasePending) { return; }
+            const cancelled = cancelMouseNavigationHold(source); // Retires synchronously: duplicate/late chords stay inert.
+            if (cancelled) { return undoAfterCancelledMouseHold(cancelled); }
+        }),
         vscode.commands.registerCommand("better-git-vscode.cancel-mouse-navigation-hold", (source: unknown) => {
             if (!isMouseReviewSource(source)) {
                 mouseDebug("Short release ignored, unknown mouse source.");
                 return;
             }
             const request = mouseHoldRequests.get(source);
+            if (request?.awaitingView || request?.hasPendingViewCapture) {
+                registerMouseShortRelease(request, false);
+                mouseDebug(`${mouseSourceLabel(source)} short release registered before the worktree view was ready.`);
+                return;
+            }
             return serializeChangeNavigation(async check => {
                 const origin = mouseNavigationOrigins.get(source);
                 const reviewItemCaptured = request !== undefined && origin?.holdRequest === request;
@@ -1238,11 +1269,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 // the original quick Undo gesture: consume the unfinished hold, then restore the latest stage.
                 // Once F20 has arrived, it cancels only the pending stage selection and preserves Undo history.
                 if (outcome === "cancel-only") { return cancelledHold; }
-                return cancelledHold.then(runUndoCommand, error => {
-                    // The user asked for Undo; a failed view restoration must not swallow it.
-                    mouseDebug(`Cancel chord restoration failed before Undo: ${String(error)}`);
-                    return runUndoCommand();
-                });
+                return undoAfterCancelledMouseHold(cancelledHold);
             }
             // A source-tagged F16 belongs only to an adjacent mouse chord. If its hold already ended,
             // consume the stale input instead of turning it into an unrelated staging Undo.
@@ -1401,6 +1428,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         ? vscode.commands.getCommands().then(commands => commands.includes(focusWindowCommand), () => false)
         : Promise.resolve(false);
     const takeOverWorktree = (reason: "cursor-move" | "document-edit", uri: vscode.Uri) => {
+        retireOpeningMouseHold(reason);
         worktreePresentation.dispose(reason);
         openingReviewRoot = undefined;
         // The old diff may still be visible while a different worktree loads. A deliberate click or edit
@@ -1409,6 +1437,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         if (repo) { selectReviewWorktree(repo.rootUri); }
     };
     const openWorktree = (root?: vscode.Uri, sourceLink?: vscode.Uri, forwarded = false): Promise<void> => {
+        retireOpeningMouseHold("newer worktree link");
         worktreeUsage?.finish("newer-link");
         // Env Worktree clicks only; palette opens and automatic diff reveals are not human review evidence.
         worktreeUsage = sourceLink && root?.scheme === "file" && debugLoggingEnabled()
@@ -1571,7 +1600,11 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 await handoff();
                 return true;
             }, undefined, report);
-            if (isCurrent()) { openingReviewRoot = undefined; }
+            if (isCurrent()) {
+                const openedLink = openingReviewRoot;
+                openingReviewRoot = undefined;
+                if (openedLink) { await settleOpeningMouseHold(openedLink, revealed && !deferredRoot && !sentToOwner); }
+            }
             if (sentToOwner) {
                 progress?.finish("Sent to the worktree window");
                 debugLog("worktree-link", `Sent #${generation} to the window that already owns the worktree.`);
@@ -1630,7 +1663,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             }
         });
         worktreeLinkQueue = next.catch(() => {
-            if (isCurrent()) { openingReviewRoot = undefined; }
+            if (isCurrent()) { retireOpeningMouseHold("worktree link failed"); openingReviewRoot = undefined; }
             progress?.finish("Could not open the worktree");
         });
         return next;
@@ -1755,6 +1788,13 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 const timestamp = query.get("wheelAtMs");
                 let fastWheel = false;
                 const hold = mouseHoldRequests.get(source);
+                if (hold?.awaitingView || hold?.hasPendingViewCapture) {
+                    // A tick over the still-loading view reviewed nothing. It cannot set the next
+                    // file's jump or Play pace. Found by Claude Opus 5.5 in the receiver review.
+                    hold.eyesWheel = undefined;
+                    hold.eyesWheelSamples = undefined;
+                    return;
+                }
                 if (timestamp !== null && (source === "corsair" || source === "razer")) {
                     const wheelAt = Number(timestamp);
                     if (!Number.isSafeInteger(wheelAt) || wheelAt <= 0 || (!vscode.env.remoteName && wheelAt > Date.now())) { return; }
@@ -2239,6 +2279,10 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     adjustStageHoldSelectionRequest = (source, direction) => {
         // Like eyes ratchets, admit file ratchets before release and keep their exact request.
         const request = mouseHoldRequests.get(source);
+        if (request?.awaitingView || request?.hasPendingViewCapture) {
+            mouseDebug(`${mouseSourceLabel(source)} selection wheel ignored until the worktree view is ready.`);
+            return Promise.resolve();
+        }
         if (!request?.active || request.releaseQueued || request !== latestMouseHoldRequest || !request.stageReadyRequested) {
             mouseDebug(`${mouseSourceLabel(source)} stage selection wheel ignored, no stage-ready hold is active.`);
             return Promise.resolve();
@@ -2287,6 +2331,10 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         // Admit at input arrival. A normal release may arrive before these queued ratchets execute; they
         // still belong before that release and must finish before it snapshots the files to stage.
         const request = mouseHoldRequests.get(source);
+        if (request?.awaitingView || request?.hasPendingViewCapture) {
+            mouseDebug(`${mouseSourceLabel(source)} preview wheel ignored until the worktree view is ready.`);
+            return Promise.resolve();
+        }
         if (!request?.active || request.releaseQueued || request !== latestMouseHoldRequest || !request.stageReadyRequested) {
             mouseDebug(`${mouseSourceLabel(source)} stage preview navigation ignored, no stage-ready hold is active.`);
             return inactive ? serializeChangeNavigation(inactive) : Promise.resolve();
@@ -2412,78 +2460,126 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         if (request?.active && request === latestMouseHoldRequest) {
             request.stageReadyRequested = true;
         }
-        return serializeChangeNavigation(async check => {
-            if (!vscode.window.state.focused) {
-                mouseDebug(`${mouseSourceLabel(source)} event ignored, VS Code is not focused.`);
+        if (request?.awaitingView || request?.hasPendingViewCapture) {
+            mouseDebug(`${mouseSourceLabel(source)} readiness retained until the worktree view is ready.`);
+            return Promise.resolve();
+        }
+        return serializeChangeNavigation(check => armStageHoldReady(source, request, check));
+    };
+    const armStageHoldReady = async (source: MouseReviewSource, request: MouseHoldRequest | undefined,
+        check: NavigationCheckpoint): Promise<void> => {
+        if (!vscode.window.state.focused) {
+            mouseDebug(`${mouseSourceLabel(source)} event ignored, VS Code is not focused.`);
+            return;
+        }
+        const origin = mouseNavigationOrigins.get(source);
+        if (request) {
+            if (!request.active && !request.releaseQueued) {
+                mouseDebug(`${mouseSourceLabel(source)} event ignored, hold was cancelled.`);
                 return;
             }
-            const origin = mouseNavigationOrigins.get(source);
-            if (request) {
-                if (!request.active && !request.releaseQueued) {
-                    mouseDebug(`${mouseSourceLabel(source)} event ignored, hold was cancelled.`);
-                    return;
-                }
-                if (request !== latestMouseHoldRequest) {
-                    mouseDebug(`${mouseSourceLabel(source)} event ignored, another hold is in progress.`);
-                    return;
-                }
-                if (origin?.holdRequest !== request) {
-                    // No stage-ready decoration can appear, so a later adjacent press still means Undo.
-                    request.stageReadyRequested = false;
-                    mouseDebug(`${mouseSourceLabel(source)} event ignored, no review item was captured.`);
-                    return;
-                }
-                // Repeated threshold delivery belongs to this same hold, not a new selection.
-                // Ethan's marked group and intentional eyes/explosion toggle must survive it, including
-                // readiness already queued before release. Preserve the request-owned release snapshot too.
-                if (activeStageSelection(source, request)?.request === request) {
-                    mouseDebug(`${mouseSourceLabel(source)} duplicate hold threshold ignored; pending selection preserved.`);
-                    return;
-                }
-                if (origin.navigateOnButtonDown) {
-                    const restored = await restoreMouseReviewView(origin, check);
-                    if (!restored) {
-                        mouseDebug(`${mouseSourceLabel(source)} event ignored, pre-press view could not be restored.`);
-                        return;
-                    }
-                    await refreshReviewDecoration();
-                    requestCurrentHunkOverviewMarkerRefresh();
-                    check();
-                }
-                // Release/cancel may arrive while the editor was opening. Never re-light a completed hold.
-                if ((!request.active && !request.releaseQueued) || request !== latestMouseHoldRequest) {
-                    mouseDebug(`${mouseSourceLabel(source)} event ignored, hold ended while restoring the view.`);
-                    return;
-                }
-            } else if (!currentReviewUri || currentReviewTab !== vscode.window.tabGroups.activeTabGroup.activeTab) {
-                mouseDebug(`${mouseSourceLabel(source)} event ignored, no hold in progress.`);
+            if (request !== latestMouseHoldRequest) {
+                mouseDebug(`${mouseSourceLabel(source)} event ignored, another hold is in progress.`);
                 return;
             }
-            const target = origin?.held ? origin.change.uri : currentReviewUri;
-            if (target && belongsToReviewWorktree(target)) {
-                const changes = distinctUnstagedChanges(await getFileChanges(target));
-                check(); // Focus loss may retire this hold while Git's file list is loading.
-                const anchorIndex = changes.findIndex(change => change.uri.toString() === target.toString());
-                // Wand and keyboard have no physically held Next/Previous button fixing the selection direction.
-                const selection = createMouseStageSelection(changes, anchorIndex, origin?.direction ?? "next",
-                    source === "wand" || source === "keyboard");
-                if (!selection) {
-                    if (request?.active && request === latestMouseHoldRequest) { request.stageReadyRequested = false; }
-                    mouseDebug(`${mouseSourceLabel(source)} hold threshold ignored, review item is no longer unstaged.`);
+            if (origin?.holdRequest !== request) {
+                // No stage-ready decoration can appear, so a later adjacent press still means Undo.
+                request.stageReadyRequested = false;
+                mouseDebug(`${mouseSourceLabel(source)} event ignored, no review item was captured.`);
+                return;
+            }
+            // Repeated threshold delivery belongs to this same hold, not a new selection.
+            // Ethan's marked group and intentional eyes/explosion toggle must survive it, including
+            // readiness already queued before release. Preserve the request-owned release snapshot too.
+            if (activeStageSelection(source, request)?.request === request) {
+                mouseDebug(`${mouseSourceLabel(source)} duplicate hold threshold ignored; pending selection preserved.`);
+                return;
+            }
+            if (origin.navigateOnButtonDown) {
+                const restored = await restoreMouseReviewView(origin, check);
+                if (!restored) {
+                    mouseDebug(`${mouseSourceLabel(source)} event ignored, pre-press view could not be restored.`);
                     return;
                 }
-                const previous = selectionUris(request ? activeStageSelection(source, request) : stageHoldSelections.get(source));
-                if (request) { setActiveStageSelection(source, request, { ...selection, request }); }
-                else { stageHoldSelections.set(source, { ...selection }); }
-                if (!request?.releaseQueued) { reviewDecoEmitter.fire([...previous, target]); }
-                const direction = origin?.direction;
-                mouseDebug(direction
-                    ? origin?.navigateOnButtonDown
-                        ? `${mouseSourceLabel(source)} ${mouseDirectionLabel(direction)} hold threshold reached; pre-press view restored. Release will stage.`
-                        : `${mouseSourceLabel(source)} ${mouseDirectionLabel(direction)} hold threshold reached; review view stayed still. Release will stage.`
-                    : `${mouseSourceLabel(source)} hold threshold reached; release will stage.`);
+                await refreshReviewDecoration();
+                requestCurrentHunkOverviewMarkerRefresh();
+                check();
             }
-        });
+            // Release/cancel may arrive while the editor was opening. Never re-light a completed hold.
+            if ((!request.active && !request.releaseQueued) || request !== latestMouseHoldRequest) {
+                mouseDebug(`${mouseSourceLabel(source)} event ignored, hold ended while restoring the view.`);
+                return;
+            }
+        } else if (!currentReviewUri || currentReviewTab !== vscode.window.tabGroups.activeTabGroup.activeTab) {
+            mouseDebug(`${mouseSourceLabel(source)} event ignored, no hold in progress.`);
+            return;
+        }
+        const target = origin?.held ? origin.change.uri : currentReviewUri;
+        if (target && belongsToReviewWorktree(target)) {
+            const changes = distinctUnstagedChanges(await getFileChanges(target));
+            check(); // Focus loss may retire this hold while Git's file list is loading.
+            if (request && ((!request.active && !request.releaseQueued) || request !== latestMouseHoldRequest)) { return; }
+            const anchorIndex = changes.findIndex(change => change.uri.toString() === target.toString());
+            // Wand and keyboard have no physically held Next/Previous button fixing the selection direction.
+            const selection = createMouseStageSelection(changes, anchorIndex, origin?.direction ?? "next",
+                source === "wand" || source === "keyboard");
+            if (!selection) {
+                if (request?.active && request === latestMouseHoldRequest) { request.stageReadyRequested = false; }
+                mouseDebug(`${mouseSourceLabel(source)} hold threshold ignored, review item is no longer unstaged.`);
+                return;
+            }
+            const previous = selectionUris(request ? activeStageSelection(source, request) : stageHoldSelections.get(source));
+            if (request) { setActiveStageSelection(source, request, { ...selection, request }); }
+            else { stageHoldSelections.set(source, { ...selection }); }
+            if (!request?.releaseQueued) { reviewDecoEmitter.fire([...previous, target]); }
+            const direction = origin?.direction;
+            mouseDebug(direction
+                ? origin?.navigateOnButtonDown
+                    ? `${mouseSourceLabel(source)} ${mouseDirectionLabel(direction)} hold threshold reached; pre-press view restored. Release will stage.`
+                    : `${mouseSourceLabel(source)} ${mouseDirectionLabel(direction)} hold threshold reached; review view stayed still. Release will stage.`
+                : `${mouseSourceLabel(source)} hold threshold reached; release will stage.`);
+        }
+    };
+    settleOpeningMouseHold = async (link, ready) => {
+        const request = latestMouseHoldRequest;
+        for (const candidate of mouseHoldRequests.values()) {
+            if (candidate !== request && candidate.awaitingView?.link === link) {
+                retireOpeningMouseHold("a newer input owns review", candidate);
+            }
+        }
+        if (request?.awaitingView?.link !== link) { return; }
+        const owner = [...mouseHoldRequests].find(([, candidate]) => candidate === request);
+        const shown = ready ? await currentReviewFileUriAsync() : undefined;
+        const ownsInput = () => request.active && !request.releaseQueued && !request.shortReleasePending
+            && latestMouseHoldRequest === request && !!owner && mouseHoldRequests.get(owner[0]) === request
+            && vscode.window.state.focused;
+        if (!ready || !ownsInput() || !shown || !selectedReviewRoot
+            || repositoryForReviewUri(shown)?.rootUri.toString() !== selectedReviewRoot.toString()) {
+            retireOpeningMouseHold("link did not leave the exact live review ready", request);
+            return;
+        }
+        const capture = request.awaitingView!.capture;
+        request.awaitingView = undefined;
+        request.hasPendingViewCapture = true;
+        mouseDebug(`${mouseSourceLabel(owner![0])} worktree view ready; held capture queued.`);
+        let captured = false;
+        try {
+            await serializeChangeNavigation(async check => {
+                if (!ownsInput()) { return; }
+                await capture(check);
+                if (!ownsInput() || mouseNavigationOrigins.get(owner![0])?.holdRequest !== request) { return; }
+                captured = true;
+                if (request.stageReadyRequested) { await armStageHoldReady(owner![0], request, check); }
+            }, false, "worktree-held-input");
+        } catch (error) {
+            captured = false;
+            // The Worktree itself already opened. A failed optional held capture must not turn
+            // that successful open into a false link failure or prevent its normal completion.
+            mouseDebug(`Waiting hold could not bind to the opened view: ${String(error)}`);
+        } finally {
+            if (!captured || !ownsInput()) { retireOpeningMouseHold("hold ended before capture completed", request); }
+            request.hasPendingViewCapture = false;
+        }
     };
     const stageHoldClearCommand = vscode.commands.registerCommand("better-git-vscode.stage-hold-clear", (args: unknown) => {
         const terminal = !!args && typeof args === "object" && "terminal" in args && args.terminal === true && "source" in args;
@@ -2499,6 +2595,10 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         // Only a live hold can own a short release. Keep actual releases ordered with their press.
         if (!request?.active) {
             mouseDebug(`${mouseSourceLabel(source)} feedback clear ignored, no hold in progress.`);
+            return;
+        }
+        if (request.awaitingView || request.hasPendingViewCapture) {
+            if (!terminal || request.shortReleasePending) { retireOpeningMouseHold("feedback release before view ready", request); }
             return;
         }
         return serializeChangeNavigation(async check => {
@@ -3797,7 +3897,7 @@ const openWorktreeInSourceControl = async (requestedRoot?: vscode.Uri, isCurrent
             throw new Error("No git worktree found at this path.");
         }
         if (!isCurrent()) { return false; }
-        selectReviewWorktree(repository.rootUri);
+        selectReviewWorktree(repository.rootUri, true);
         // openRepository returns before its first status scan settles. Await
         // that one repository, otherwise a new dirty worktree appears clean.
         report?.("Reading Git status");
@@ -6037,7 +6137,7 @@ const anchorNavigationAtViewport = (editor: vscode.TextEditor | undefined, direc
     debugLog("nav", `${direction}: resume from viewport L${viewport.top + 1}-L${viewport.bottom + 1}, anchor L${line + 1}`);
 };
 
-const invalidateChangeNavigation = (preserveHeldSelection = false, reason = "navigation context reset"): void => {
+const invalidateChangeNavigation = (preserveHeldSelection = false, reason = "navigation context reset", openingHold?: MouseHoldRequest): void => {
     // Ethan's 2026-09-19 rule: editor/gutter clicks while physically holding may retire stale cursor work,
     // never the pending file set. App switching is a different event with its own captured-minus-preview
     // finish policy in stageHeldSelectionOnFocusLoss; do not make these two cancellation paths equivalent.
@@ -6053,6 +6153,20 @@ const invalidateChangeNavigation = (preserveHeldSelection = false, reason = "nav
         return;
     }
     mouseNavigationOrigins.clear();
+    if (openingHold) {
+        // Only the fresh press bound to THIS link survives its expected target selection.
+        // Older holds, including the other mouse, still lose ownership and feedback.
+        for (const [source, request] of mouseHoldRequests) {
+            if (request === openingHold) { continue; }
+            request.active = false;
+            request.releaseQueued = false;
+            mouseHoldRequests.delete(source);
+            clearStageHoldFeedbackRequest(source);
+        }
+        latestMouseHoldRequest = openingHold;
+        ownedMouseStagePreview = undefined;
+        return;
+    }
     mouseHoldRequests.forEach(request => { request.active = false; request.releaseQueued = false; });
     mouseHoldRequests.clear();
     latestMouseHoldRequest = undefined;
@@ -6155,6 +6269,28 @@ const leaveReviewFile = async (
     }
 };
 
+const linkLoadingElsewhere = (): boolean => !!openingReviewRoot
+    && repositoryForReviewUri(currentReviewFileUri())?.rootUri.toString() !== openingReviewRoot.toString();
+
+// Retire just this waiting/binding input; an old completion must never clear a newer hold.
+const retireOpeningMouseHold = (reason: string, request = latestMouseHoldRequest): void => {
+    if (!request || (!request.awaitingView && !request.hasPendingViewCapture)) { return; }
+    request.active = false;
+    request.releaseQueued = false;
+    request.awaitingView = undefined;
+    // Keep hasPendingViewCapture until its queued capture settles, so a release cannot use its origin fallback.
+    for (const [source, candidate] of mouseHoldRequests) {
+        if (candidate !== request) { continue; }
+        clearStageHoldFeedbackRequest(source);
+        mouseHoldRequests.delete(source);
+    }
+    for (const [source, origin] of mouseNavigationOrigins) {
+        if (origin.holdRequest === request) { mouseNavigationOrigins.delete(source); }
+    }
+    if (latestMouseHoldRequest === request) { latestMouseHoldRequest = undefined; }
+    mouseDebug(`Waiting hold retired: ${reason}.`);
+};
+
 const serializeChangeNavigation = (
     operation: (check: NavigationCheckpoint) => Promise<void>,
     commitCapturedStage = false,
@@ -6163,8 +6299,7 @@ const serializeChangeNavigation = (
     const label = traceLabel ?? (commitCapturedStage ? "captured-stage" : undefined);
     const queuedAt = label ? performance.now() : 0;
     // A hold arriving while a different link is loading must neither cancel that link nor arm the old editor.
-    if (openingReviewRoot && repositoryForReviewUri(currentReviewFileUri())?.rootUri.toString()
-        !== openingReviewRoot.toString()) {
+    if (linkLoadingElsewhere()) {
         pendingWorktreePresentation?.cancelOriginReturn();
         return Promise.resolve();
     }
@@ -6293,6 +6428,7 @@ const cancelMouseNavigationHold = (source?: MouseReviewSource): Promise<void> | 
     if (!owner) { return undefined; }
     const [ownerSource] = owner;
     request.active = false; // Readiness arriving behind this input must not relight or stage the hold.
+    mouseDebug(`${mouseSourceLabel(ownerSource)} cancel input received.`);
     clearStageHoldFeedbackRequest(ownerSource);
     return serializeChangeNavigation(async check => {
         const origin = mouseNavigationOrigins.get(ownerSource);
@@ -6344,7 +6480,7 @@ const navigateWithMouseOrigin = (
         if (holdRequest) { mouseHoldRequests.set(source, holdRequest); } else { mouseHoldRequests.delete(source); }
     }
     syncKeyboardReviewContext();
-    return serializeChangeNavigation(async (check) => {
+    const capture = async (check: NavigationCheckpoint): Promise<void> => {
         if (isReviewHoldSource(source)) {
             mouseNavigationOrigins.delete(source);
             let tab = vscode.window.tabGroups.activeTabGroup.activeTab;
@@ -6399,7 +6535,14 @@ const navigateWithMouseOrigin = (
             await (direction === "next" ? goToNextDiffOnce(check) : goToPreviousDiffOnce(check));
             requestCurrentHunkOverviewMarkerRefresh();
         }
-    });
+    };
+    if (holdRequest && !navigateOnButtonDown && (source === "corsair" || source === "razer") && linkLoadingElsewhere()) {
+        holdRequest.awaitingView = { link: openingReviewRoot!, capture };
+        pendingWorktreePresentation?.cancelOriginReturn();
+        mouseDebug(`${mouseSourceLabel(source)} ${mouseDirectionLabel(direction)} press retained until its worktree view is ready.`);
+        return Promise.resolve();
+    }
+    return serializeChangeNavigation(capture);
 };
 
 // Do not navigate back to discover the old file: that changes review state and stages the wrong file when
@@ -6431,6 +6574,10 @@ const stageReviewHoldOrigin = (
     if (held && (!request?.active || request !== latestMouseHoldRequest || request.direction !== direction)) {
         const reason = request?.active ? "it does not own the active hold" : "no press in progress";
         mouseDebug(`${mouseSourceLabel(source)} ${mouseDirectionLabel(direction)} release ignored, ${reason}.`);
+        return Promise.resolve();
+    }
+    if (request?.awaitingView || request?.hasPendingViewCapture) {
+        retireOpeningMouseHold("released before view ready; nothing staged", request);
         return Promise.resolve();
     }
     const releasedOrigin = request?.active ? mouseNavigationOrigins.get(source) : undefined;

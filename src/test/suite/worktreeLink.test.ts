@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
+import { randomUUID } from 'crypto';
 import * as vscode from 'vscode';
 import { runWithTransientGitIndexRetry } from '../../gitIndexRetry';
 import { WorktreeLinkProgress } from '../../gitWorktreeLinkProgress';
@@ -380,6 +381,269 @@ suite('Worktree link E2E', () => {
         assert.strictEqual(runGit(root, 'diff', '--cached', '--name-only'), '');
         assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '');
     });
+    for (const source of ['corsair', 'razer']) {
+        for (const direction of ['next', 'previous']) {
+            for (const loadingPhase of ['path', 'status']) {
+                for (const mode of ['changes', 'files']) {
+                    test(`${source} ${direction} held during worktree loading arms only the newly opened review (${loadingPhase}, ${mode})`, async () => {
+                        await resetTarget();
+                        const old = vscode.Uri.file(path.join(root, 'review.txt'));
+                        const chosen = vscode.Uri.file(target);
+                        const nextFile = vscode.Uri.file(path.join(target, 'review.txt'));
+                        fs.writeFileSync(old.fsPath, 'old file\n');
+                        fs.writeFileSync(nextFile.fsPath, 'new file\n');
+                        await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', chosen);
+                        await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', vscode.Uri.file(root));
+                        await vscode.commands.executeCommand('git.openChange', old);
+                        const prototype = Object.getPrototypeOf(git.getRepository(chosen));
+                        const status = prototype.status;
+                        const promisesFs: any = fs.promises;
+                        const realpath = promisesFs.realpath;
+                        let entered!: () => void;
+                        let release!: () => void;
+                        const started = new Promise<void>(resolve => { entered = resolve; });
+                        const gate = new Promise<void>(resolve => { release = resolve; });
+                        prototype.status = async function (...args: unknown[]) {
+                            if (loadingPhase === 'status' && this.rootUri.fsPath === target) { entered(); await gate; }
+                            return status.apply(this, args);
+                        };
+                        if (loadingPhase === 'path') {
+                            promisesFs.realpath = async function (file: unknown, ...args: unknown[]) {
+                                if (String(file) === target) { entered(); await gate; }
+                                return realpath.call(this, file, ...args);
+                            };
+                        }
+                        const opening = vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', chosen);
+                        const hold = { source, direction, initialMode: 'changes' };
+                        const hasWheelProbe = loadingPhase === 'status' && mode === 'changes';
+                        const logging = vscode.workspace.getConfiguration('better-git-vscode');
+                        const oldLogging = logging.inspect<boolean>('debugLogging')?.workspaceValue;
+                        const scmConfig = vscode.workspace.getConfiguration('scm');
+                        const oldAutoReveal = scmConfig.inspect<boolean>('autoReveal')?.workspaceValue;
+                        let lastIgnoredWheelAt = 0;
+                        let begun: Thenable<unknown> = Promise.resolve();
+                        let ready: Thenable<unknown> = Promise.resolve();
+                        try {
+                            await Promise.race([started, new Promise((_, reject) => setTimeout(() => reject(new Error('Link never requested status')), 5000))]);
+                            if (hasWheelProbe) {
+                                await logging.update('debugLogging', true, vscode.ConfigurationTarget.Workspace);
+                                // Auto Reveal off is a supported view. It isolates hold intake from the
+                                // native tree's settling gaps, so real detents remain fresh for Play.
+                                await scmConfig.update('autoReveal', false, vscode.ConfigurationTarget.Workspace);
+                            }
+                            // The same real hold stays down through loading. Readiness is an input signal,
+                            // not permission to capture the old visible worktree or stage an unseen file.
+                            begun = vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+                            ready = vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+                            if (hasWheelProbe) {
+                                await Promise.all([begun, ready]);
+                                for (let i = 0; i < 2; i++) {
+                                    await new Promise(resolve => setTimeout(resolve, 5));
+                                    lastIgnoredWheelAt = Date.now();
+                                    await api.sampleReviewUri(vscode.Uri.parse(`vscode://ethansk.better-git-vscode/mouse-stage-preview/${direction}?source=${source}&wheelAtMs=${lastIgnoredWheelAt}`));
+                                }
+                                assert.strictEqual(activePath(), old.fsPath, 'loading detents never move the old review');
+                            }
+                            if (mode === 'files') {
+                                await begun;
+                                await vscode.commands.executeCommand('better-git-vscode.set-mouse-stage-preview-mode', source, false);
+                            }
+                            release();
+                            await opening;
+                            await begun;
+                            await ready;
+                            await api.whenReviewNavigationSettled();
+                            assert.strictEqual(activePath(), nextFile.fsPath);
+                            assert.strictEqual(api.getReviewDecorationBadge(nextFile), mode === 'changes' ? '👀' : '💥💥',
+                                'a still-held input should arm the exact ready destination without another press');
+                            assert.strictEqual(runGit(root, 'diff', '--cached', '--name-only'), '');
+                            assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '');
+                            if (hasWheelProbe) {
+                                assert.ok(Date.now() - lastIgnoredWheelAt < 600, 'pace fixture must reach the actual fresh-wheel window');
+                                api.clearMouseDebugTrace();
+                                const id = randomUUID();
+                                const wall = Date.now();
+                                await api.sampleReviewUri(vscode.Uri.parse(`vscode://ethansk.better-git-vscode/mouse-stage-preview-play/${direction}?source=${source}&id=${id}&atMs=${wall}`));
+                                assert.ok(api.getMouseDebugTrace().some((line: string) => line.startsWith('Eyes play pace: default,')),
+                                    'ignored loading detents must not set the new view’s Play pace: ' + api.getMouseDebugTrace().join(' | '));
+                                await api.sampleReviewUri(vscode.Uri.parse(`vscode://ethansk.better-git-vscode/mouse-stage-preview-play/stop?source=${source}&id=${id}&atMs=${wall}`));
+                                await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance', source); // ready hold cancels only
+                            }
+                            await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+                            if (mode === 'files') {
+                                assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only').trim(), 'review.txt', 'only the now-visible destination stages on its real release');
+                                await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+                                assert.strictEqual(fs.readFileSync(nextFile.fsPath, 'utf8'), 'new file\n');
+                            }
+                        } finally {
+                            release();
+                            prototype.status = status;
+                            promisesFs.realpath = realpath;
+                            await opening;
+                            await begun;
+                            await ready;
+                            await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-navigation-hold', source);
+                            await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', { source, terminal: true });
+                            fs.writeFileSync(old.fsPath, 'base\n');
+                            if (hasWheelProbe) {
+                                await logging.update('debugLogging', oldLogging, vscode.ConfigurationTarget.Workspace);
+                                await scmConfig.update('autoReveal', oldAutoReveal, vscode.ConfigurationTarget.Workspace);
+                            }
+                        }
+                        assert.strictEqual(runGit(root, 'diff', '--cached', '--name-only'), '');
+                        assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '');
+                    });
+                }
+            }
+            for (const releaseKind of ['short', 'long']) {
+                test(`${source} ${direction} released ${releaseKind} before worktree loading finishes never arms or stages later`, async () => {
+                    await resetTarget();
+                    const old = vscode.Uri.file(path.join(root, 'review.txt'));
+                    const chosen = vscode.Uri.file(target);
+                    const nextFile = vscode.Uri.file(path.join(target, 'review.txt'));
+                    fs.writeFileSync(old.fsPath, 'old file\n');
+                    fs.writeFileSync(nextFile.fsPath, 'new file\n');
+                    await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', chosen);
+                    await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', vscode.Uri.file(root));
+                    await vscode.commands.executeCommand('git.openChange', old);
+                    const prototype = Object.getPrototypeOf(git.getRepository(chosen));
+                    const status = prototype.status;
+                    let entered!: () => void;
+                    let release!: () => void;
+                    const started = new Promise<void>(resolve => { entered = resolve; });
+                    const gate = new Promise<void>(resolve => { release = resolve; });
+                    prototype.status = async function (...args: unknown[]) {
+                        if (this.rootUri.fsPath === target) { entered(); await gate; }
+                        return status.apply(this, args);
+                    };
+                    const opening = vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', chosen);
+                    // File mode makes any accidental release fallback observable in the index.
+                    const hold = { source, direction, initialMode: 'files' };
+                    try {
+                        await Promise.race([started, new Promise((_, reject) => setTimeout(() => reject(new Error('Link never requested status')), 5000))]);
+                        await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+                        if (releaseKind === 'long') { await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source); }
+                        if (releaseKind === 'long') {
+                            await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+                        } else {
+                            await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-navigation-hold', source);
+                            await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', { source, terminal: true });
+                        }
+                        release();
+                        await opening;
+                        await api.whenReviewNavigationSettled();
+                        assert.strictEqual(activePath(), nextFile.fsPath);
+                        assert.strictEqual(api.getReviewDecorationBadge(nextFile), '🔥🔥', 'an ended hold must not appear on the newly ready file');
+                        assert.strictEqual(runGit(root, 'diff', '--cached', '--name-only'), '');
+                        assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '');
+                        // A duplicate release cannot acquire the newly visible file.
+                        await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+                        assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '');
+                        assert.strictEqual(api.getReviewDecorationBadge(nextFile), '🔥🔥');
+                    } finally {
+                        release();
+                        prototype.status = status;
+                        await opening;
+                        await api.whenReviewNavigationSettled();
+                        fs.writeFileSync(old.fsPath, 'base\n');
+                    }
+                });
+            }
+        }
+    }
+    for (const source of ['corsair', 'razer']) {
+        for (const direction of ['next', 'previous']) {
+            for (const ending of ['long', 'short', 'cancel', 'ready-during-binding']) {
+                test(`${source} ${direction} ${ending} while the ready worktree is waiting for hold capture`, async () => {
+                    await resetTarget();
+                    const old = vscode.Uri.file(path.join(root, 'review.txt'));
+                    const chosen = vscode.Uri.file(target);
+                    const nextFile = vscode.Uri.file(path.join(target, 'review.txt'));
+                    fs.writeFileSync(old.fsPath, 'old file\n');
+                    fs.writeFileSync(nextFile.fsPath, 'new file\n');
+                    await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', chosen);
+                    await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', vscode.Uri.file(root));
+                    await vscode.commands.executeCommand('git.openChange', old);
+                    const config = vscode.workspace.getConfiguration('better-git-vscode');
+                    const oldLogging = config.inspect<boolean>('debugLogging')?.workspaceValue;
+                    await config.update('debugLogging', true, vscode.ConfigurationTarget.Workspace);
+                    api.clearMouseDebugTrace();
+                    const command = vscode.commands.executeCommand;
+                    const prototype = Object.getPrototypeOf(git.getRepository(chosen));
+                    const status = prototype.status;
+                    let enterNavigation!: () => void, releaseNavigation!: () => void;
+                    let enterStatus!: () => void, releaseStatus!: () => void;
+                    const navigationEntered = new Promise<void>(resolve => { enterNavigation = resolve; });
+                    const navigationGate = new Promise<void>(resolve => { releaseNavigation = resolve; });
+                    const statusEntered = new Promise<void>(resolve => { enterStatus = resolve; });
+                    const statusGate = new Promise<void>(resolve => { releaseStatus = resolve; });
+                    let heldNativeCommand = false;
+                    vscode.commands.executeCommand = async function <T>(id: string, ...args: unknown[]): Promise<T> {
+                        if (!heldNativeCommand && id === 'workbench.action.compareEditor.nextChange') {
+                            heldNativeCommand = true;
+                            enterNavigation();
+                            await navigationGate;
+                            return undefined as T; // The now-superseded old step never moves another view.
+                        }
+                        return command<T>(id, ...args);
+                    };
+                    prototype.status = async function (...args: unknown[]) {
+                        if (this.rootUri.fsPath === target) { enterStatus(); await statusGate; }
+                        return status.apply(this, args);
+                    };
+                    const hold = { source, direction, initialMode: 'changes' };
+                    let opening: Thenable<unknown> = Promise.resolve();
+                    let action: Thenable<unknown> = Promise.resolve();
+                    const oldNavigation = command('better-git-vscode.next-scm-change');
+                    const reached = async (promise: Promise<void>, phase: string) => {
+                        await Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('Never reached ' + phase)), 5000))]);
+                    };
+                    const traceReached = async (text: string) => {
+                        const end = Date.now() + 5000;
+                        while (!api.getMouseDebugTrace().some((line: string) => line.includes(text))) {
+                            assert.ok(Date.now() < end, 'Never observed ' + text);
+                            await new Promise(resolve => setTimeout(resolve, 10));
+                        }
+                    };
+                    try {
+                        await reached(navigationEntered, 'old navigation queue gate');
+                        opening = command('better-git-vscode.open-worktree-in-source-control', chosen);
+                        await reached(statusEntered, 'target status gate');
+                        await command('better-git-vscode.begin-mouse-navigation-hold', hold);
+                        if (ending !== 'ready-during-binding') { await command('better-git-vscode.stage-hold-ready', source); }
+                        releaseStatus();
+                        await traceReached('worktree view ready; held capture queued.');
+                        assert.strictEqual(activePath(), nextFile.fsPath, 'view is ready before queued capture');
+                        if (ending === 'long') { await command('better-git-vscode.finish-mouse-navigation-hold', hold); }
+                        if (ending === 'short') {
+                            await command('better-git-vscode.cancel-mouse-navigation-hold', source);
+                            await command('better-git-vscode.stage-hold-clear', { source, terminal: true });
+                        }
+                        if (ending === 'cancel') {
+                            action = command('better-git-vscode.undo-last-stage-and-advance', source);
+                            await traceReached('cancel input received.'); // F20 already arrived: cancel only.
+                        }
+                        if (ending === 'ready-during-binding') { await command('better-git-vscode.stage-hold-ready', source); }
+                        releaseNavigation();
+                        await Promise.all([opening, oldNavigation, action]);
+                        await api.whenReviewNavigationSettled();
+                        assert.strictEqual(api.getReviewDecorationBadge(nextFile), ending === 'ready-during-binding' ? '👀' : '🔥🔥');
+                        assert.strictEqual(runGit(root, 'diff', '--cached', '--name-only'), '');
+                        assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '');
+                    } finally {
+                        releaseStatus(); releaseNavigation();
+                        prototype.status = status;
+                        vscode.commands.executeCommand = command;
+                        await Promise.all([opening, oldNavigation, action]);
+                        await command('better-git-vscode.cancel-mouse-navigation-hold', source);
+                        await command('better-git-vscode.stage-hold-clear', { source, terminal: true });
+                        fs.writeFileSync(old.fsPath, 'base\n');
+                        await config.update('debugLogging', oldLogging, vscode.ConfigurationTarget.Workspace);
+                    }
+                });
+            }
+        }
+    }
     test('a clean linked worktree owns Next and Stage even with the previous dirty editor visible', async () => {
         await resetTarget();
         runGit(target, 'clean', '-fd');

@@ -18,13 +18,22 @@ exports.run = async () => {
   };
  }
  const usageEvents = [];
+ const heldInputEvents = [];
+ const heldInputFile = path.join(root, 'held-input-events.json');
+ const recordHeldInput = process.env.BGV_HELD_ENTRY_TEST === '1';
+ if (recordHeldInput) fs.writeFileSync(heldInputFile, '[]');
  const createOutputChannel = vscode.window.createOutputChannel;
- if (process.env.BGV_WORKTREE_USAGE_TEST === '1') vscode.window.createOutputChannel = (...args) => {
+ if (process.env.BGV_WORKTREE_USAGE_TEST === '1' || recordHeldInput) vscode.window.createOutputChannel = (...args) => {
   const channel = createOutputChannel(...args);
   if (args[0] === 'Better Git') {
    const info = channel.info.bind(channel);
    channel.info = (message, ...rest) => {
     if (message.startsWith('[worktree-usage] ')) usageEvents.push(JSON.parse(message.slice('[worktree-usage] '.length)));
+    if (recordHeldInput && /^\[(mouse-hold|stage-flow)\]/.test(message)) {
+     heldInputEvents.push({at:Date.now(),message});
+     if(heldInputEvents.length>400) heldInputEvents.shift();
+     fs.writeFileSync(heldInputFile, JSON.stringify(heldInputEvents));
+    }
     info(message, ...rest);
    };
   }
@@ -64,6 +73,16 @@ exports.run = async () => {
  let uriHandler;
  const registerUriHandler = vscode.window.registerUriHandler;
  vscode.window.registerUriHandler = handler => { uriHandler=handler; return registerUriHandler(handler); };
+ // Observe completion of the actual keybinding handler: navigation/history settling does not own
+ // the separate serialized Undo promise. Preserve synchronous input handling and return values.
+ const heldCommandPromises = [];
+ const registerCommand = vscode.commands.registerCommand;
+ if (recordHeldInput) vscode.commands.registerCommand = (command, callback, thisArg) => registerCommand(command,
+  command === 'better-git-vscode.cancel-mouse-hold-and-undo' ? function(...args) {
+   const result = callback.apply(this,args);
+   heldCommandPromises.push(Promise.resolve(result));
+   return result;
+  } : callback, thisArg);
  // Instrument the real native handoff only in this isolated ordering test.
  // Do not replace AppKit, focus checks or the production handoff itself.
  const cp = require('node:child_process');
@@ -77,7 +96,7 @@ exports.run = async () => {
  };
  let api;
  try { api = await vscode.extensions.getExtension('EthanSK.better-git-vscode').activate(); }
- finally { vscode.window.registerUriHandler=registerUriHandler; cp.execFile=originalExecFile; }
+ finally { vscode.window.registerUriHandler=registerUriHandler; vscode.commands.registerCommand=registerCommand; cp.execFile=originalExecFile; }
  for(const p of process.env.BGV_NATIVE_SINGLE==='1' ? [roots[1]] : roots.slice(0, -1)) { const repo=git.getRepository(vscode.Uri.file(p)) ?? await git.openRepository(vscode.Uri.file(p)); await repo.status(); }
  await vscode.commands.executeCommand('workbench.view.scm');
  if(process.env.BGV_NATIVE_SINGLE!=='1') await vscode.commands.executeCommand('workbench.scm.action.expandAllRepositories');
@@ -104,7 +123,7 @@ exports.run = async () => {
      tabWatch=vscode.window.tabGroups.onDidChangeTabs(()=>{const input=vscode.window.tabGroups.activeTabGroup.activeTab?.input; watchedTabs.push(String(input?.modified??input?.uri));});
     }
     else if(request.action==='watched-tabs') {tabWatch?.dispose(); value=watchedTabs;}
-    else if(request.action==='stage-settled') {await api.whenReviewNavigationSettled?.(); await api.whenStageTransactionsSettled(); await api.whenStageHistorySettled();}
+    else if(request.action==='stage-settled') {await Promise.all(heldCommandPromises.splice(0)); await api.whenReviewNavigationSettled?.(); await api.whenStageTransactionsSettled(); await api.whenStageHistorySettled();}
     else if(request.action==='settle-navigation') {await api.whenReviewNavigationSettled();}
     else if(request.action==='settle-worktree') {await api.whenWorktreePresentationSettled();}
     else if(request.action==='review-keys') {api.sampleKeyboardReviewKeys(request.keys); await api.whenKeyboardGestureSettled();}
