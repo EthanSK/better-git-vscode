@@ -4925,6 +4925,55 @@ suite('SCM change navigation E2E', () => {
         }
     }
 
+    for (const source of ['corsair', 'razer']) {
+        for (const direction of ['next', 'previous']) {
+            test(`explicit immediate-Eyes cancel preserves saved stages for ${source} ${direction}`, async () => {
+                const config = vscode.workspace.getConfiguration('better-git-vscode');
+                const previous = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
+                await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+                try {
+                    for (const name of ['cancel_saved.txt', 'cancel_a.txt', 'cancel_b.txt']) { write(name, name); }
+                    await refreshUntil(() => ['cancel_saved.txt', 'cancel_a.txt', 'cancel_b.txt'].every(isUntracked), 'explicit cancel files');
+                    await openPlainAt('cancel_saved.txt', 0);
+                    await vscode.commands.executeCommand('better-git-vscode.stage-current-file');
+                    const staged = git('write-tree');
+                    const origin = direction === 'next' ? 'cancel_a.txt' : 'cancel_b.txt';
+                    await openPlainAt(origin, 0);
+                    const hold = { source, direction, initialMode: 'changes' };
+                    await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+                    await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+                    const readyAt = Date.now();
+                    await sleep(4); // Separate physical input from the readiness operation's final millisecond.
+                    const wheelAt = Date.now();
+                    assert.ok(wheelAt > readyAt, 'the fixture sends a later physical wheel input');
+                    await extensionApi.sampleReviewUri!(vscode.Uri.parse(
+                        `vscode://ethansk.better-git-vscode/mouse-stage-preview/${direction}?source=${source}&wheelAtMs=${wheelAt}`));
+                    assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(origin)), '💥💥', 'cancel must exercise a populated pending set');
+                    for (const invalid of [undefined, 'wand', 'keyboard', source === 'corsair' ? 'razer' : 'corsair']) {
+                        await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold', invalid);
+                    }
+                    await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold', source, 'extra');
+                    assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(origin)), '💥💥', 'invalid/other owners cannot cancel this selection');
+                    await Promise.all([
+                        vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold', source),
+                        vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold', source),
+                    ]);
+                    assert.strictEqual(activeTabPath(), wsUri(origin).path, 'cancel restores its captured view');
+                    assert.strictEqual(git('write-tree'), staged, 'cancel has no staging or Undo mutation');
+                    assert.notStrictEqual(extensionApi.getReviewDecorationBadge(wsUri(origin)), '💥💥');
+                    await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+                    await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+                    await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold', source);
+                    assert.strictEqual(git('write-tree'), staged, 'late input stays inert');
+                    await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+                    assert.strictEqual(git('diff --cached --name-only'), '', 'ordinary Undo remains available after cancel');
+                } finally {
+                    await config.update('experimentalMouseHoldNavigateOnButtonDown', previous, vscode.ConfigurationTarget.Global);
+                }
+            });
+        }
+    }
+
 	// The live Agentic Mouse Karabiner rules emit the chord's Undo key BARE (it reaches Better Git through the
 	// user's plain `f16` keybinding), between the source-tagged F14 and F15. Dispatch the chord without awaiting
 	// each command so the extension sees the same synchronous input order as real keybinding delivery.

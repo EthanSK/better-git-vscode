@@ -1185,6 +1185,12 @@
         "args": "corsair"
       },
       {
+        "command": "better-git-vscode.cancel-mouse-hold",
+        "key": "ctrl+alt+cmd+f14",
+        "mac": "ctrl+alt+cmd+f14",
+        "args": "corsair"
+      },
+      {
         "command": "better-git-vscode.begin-mouse-navigation-hold",
         "key": "cmd+shift+f13",
         "mac": "cmd+shift+f13",
@@ -1324,6 +1330,12 @@
         "command": "better-git-vscode.cancel-mouse-hold-and-undo",
         "key": "ctrl+alt+f16",
         "mac": "ctrl+alt+f16",
+        "args": "razer"
+      },
+      {
+        "command": "better-git-vscode.cancel-mouse-hold",
+        "key": "ctrl+alt+f14",
+        "mac": "ctrl+alt+f14",
         "args": "razer"
       }
     ]

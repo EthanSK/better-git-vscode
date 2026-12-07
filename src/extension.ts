@@ -1162,6 +1162,15 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             const cancelled = cancelMouseNavigationHold(source); // Retires synchronously: duplicate/late chords stay inert.
             if (cancelled) { return undoAfterCancelledMouseHold(cancelled); }
         }),
+        vscode.commands.registerCommand("better-git-vscode.cancel-mouse-hold", (...args: unknown[]) => {
+            // A captured sender abort is cancellation only. F14/F15 and bare F16 retain their
+            // distinct short-release/terminal/Undo contracts; never infer Git permission from them.
+            const [source] = args;
+            if (args.length !== 1 || (source !== "corsair" && source !== "razer") || !vscode.window.state.focused) { return; }
+            const request = mouseHoldRequests.get(source);
+            if (!request?.active || request !== latestMouseHoldRequest || request.releaseQueued) { return; }
+            return cancelMouseNavigationHold(source);
+        }),
         vscode.commands.registerCommand("better-git-vscode.cancel-mouse-navigation-hold", (source: unknown) => {
             if (!isMouseReviewSource(source)) {
                 mouseDebug("Short release ignored, unknown mouse source.");

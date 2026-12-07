@@ -78,7 +78,7 @@ exports.run = async () => {
  const heldCommandPromises = [];
  const registerCommand = vscode.commands.registerCommand;
  if (recordHeldInput) vscode.commands.registerCommand = (command, callback, thisArg) => registerCommand(command,
-  command === 'better-git-vscode.cancel-mouse-hold-and-undo' ? function(...args) {
+  ['better-git-vscode.cancel-mouse-hold-and-undo','better-git-vscode.cancel-mouse-hold'].includes(command) ? function(...args) {
    const result = callback.apply(this,args);
    heldCommandPromises.push(Promise.resolve(result));
    return result;

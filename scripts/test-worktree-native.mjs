@@ -259,9 +259,9 @@ try {
         const inputEvents = () => JSON.parse(fs.readFileSync(path.join(root, 'held-input-events.json'), 'utf8'));
         // Native combined badges use a text span; a lone Better Git badge can use CSS generated
         // content. Scope both rendered forms to the exact SCM resource, never just its hover label.
-        const badgePaint = badge => evaluate(`[...document.querySelectorAll('[role="treeitem"] .resource')].some(row => {
+        const badgePaint = (badge, file = 'a.txt') => evaluate(`[...document.querySelectorAll('[role="treeitem"] .resource')].some(row => {
             const label=row.querySelector('.monaco-icon-label[aria-label]');
-            if(!label?.getAttribute('aria-label').startsWith(${JSON.stringify(path.join(roots[1],'a.txt')+' •')})) return false;
+            if(!label?.getAttribute('aria-label').startsWith(${JSON.stringify(path.join(roots[1],file)+' •')})) return false;
             return [row,...row.querySelectorAll('*')].some(el=>{
                 const r=el.getBoundingClientRect(),s=getComputedStyle(el);
                 return r.width>0 && r.height>0 && s.visibility!=='hidden' && s.display!=='none'
@@ -370,12 +370,27 @@ try {
                     `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${child.pid}).activateWithOptions(2);`]);
             }
             await send('Page.bringToFront');
+            if(process.platform==='darwin') {
+                // Activation is asynchronous. CDP can target a background renderer, whereas the real
+                // Mouse dispatcher requires this exact Code app to be frontmost before sending keys.
+                await until(()=>Number(execFileSync('/usr/bin/osascript',['-l','JavaScript','-e',
+                    "ObjC.import('AppKit'); $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;"],{encoding:'utf8'}).trim()),
+                    pid=>pid===child.pid,'the actual fixture Code process is foreground before input');
+            }
             const dispatchedAt=Date.now();
             await key(direction==='next'?13:17,source==='corsair'?14:3);
             await key(20,source==='corsair'?7:12); // Immediate default: no artificial 200 ms pause.
             await request('settle-navigation');
             assert.equal((await request('state')).focused,true);
-            assert.equal((await request('state')).badge,'👀','immediate entry after actual app focus paints Eyes');
+            try {
+                await until(()=>request('state'),state=>state.badge==='👀','immediate entry after actual app focus arms Eyes');
+                await until(()=>badgePaint('👀','c.txt'),Boolean,'actual SCM c.txt paints Eyes after app entry');
+            } catch(error) {
+                fs.writeFileSync(path.join(evidence,'focused-entry-failed.json'),JSON.stringify({source,direction,dispatchedAt,state:await request('state'),events:inputEvents().slice(-12)},null,2));
+                await capture('focused-entry-failed');
+                throw error;
+            }
+            const paintedAt=Date.now();
             await key(16,source==='corsair'?3:7); // Wrong source is inert.
             await request('stage-settled');
             assert.equal(git(roots[1],'write-tree'),staged);
@@ -391,12 +406,50 @@ try {
             await request('stage-settled');
             assert.deepEqual(roots.map(repo=>git(repo,'status','--porcelain=v1')),baseline,'ordinary Undo restores the remaining stage exactly');
             await capture(`explicit-undo-${source}-${direction}`);
-            undoChecks.push({source,direction,dispatchedAt,completedAt:Date.now(),indexRestored:true});
+            undoChecks.push({source,direction,dispatchedAt,paintedAt,completedAt:Date.now(),indexRestored:true});
         }
         fs.writeFileSync(path.join(evidence,'explicit-undo-checks.json'),JSON.stringify(undoChecks,null,2));
+        const cancelChecks=[];
+        for (const source of ['corsair','razer']) for (const direction of ['next','previous']) {
+            await request('open',{repo:1});
+            await request('working',{repo:1,file:'a.txt'});
+            await request('command',{command:'better-git-vscode.stage-current-file'});
+            const staged=git(roots[1],'write-tree');
+            const origin=direction==='next'?'b.txt':'d.txt';
+            await request('working',{repo:1,file:origin});
+            await key(direction==='next'?13:17,source==='corsair'?14:3);
+            await key(20,source==='corsair'?7:12);
+            await until(()=>request('badge',{repo:1,file:origin}),r=>r.value==='👀','the actual new hold is ready before a separate wheel input');
+            // A ratchet may present the current hunk (not leave its file). Review this tiny
+            // one-hunk fixture through its boundary before testing cancellation of a marked set.
+            for(let step=0;step<4 && (await request('badge',{repo:1,file:origin})).value!=='💥💥';step++) {
+                await request('settle-navigation');
+                await pause(4); // Distinct physical input after the preceding operation settles.
+                await request('uri',{uri:`vscode://ethansk.better-git-vscode/mouse-stage-preview/${direction}?source=${source}&wheelAtMs=${Date.now()}`});
+            }
+            assert.equal((await request('badge',{repo:1,file:origin})).value,'💥💥','cancel exercises a populated pending set');
+            await key(14,source==='corsair'?3:7); // Wrong source cannot clear or Undo it.
+            await request('stage-settled');
+            assert.equal((await request('badge',{repo:1,file:origin})).value,'💥💥');
+            await key(14,source==='corsair'?7:3);
+            await key(14,source==='corsair'?7:3);
+            await request('stage-settled');
+            assert.equal((await request('state')).activeTabResource,path.join(roots[1],origin));
+            assert.equal(git(roots[1],'write-tree'),staged,'explicit cancel cannot stage or Undo');
+            await key(direction==='next'?18:19,source==='corsair'?6:12);
+            await request('stage-settled');
+            assert.equal(git(roots[1],'write-tree'),staged,'release after explicit cancel stays inert');
+            await request('command',{command:'better-git-vscode.undo-last-stage-and-advance'});
+            await request('stage-settled');
+            assert.deepEqual(roots.map(repo=>git(repo,'status','--porcelain=v1')),baseline,'ordinary Undo is still available');
+            await capture(`explicit-cancel-${source}-${direction}`);
+            cancelChecks.push({source,direction,indexRestored:true});
+        }
+        fs.writeFileSync(path.join(evidence,'explicit-cancel-checks.json'),JSON.stringify(cancelChecks,null,2));
+
         fs.writeFileSync(path.join(evidence,'held-entry-timings.json'),JSON.stringify({timings,paintPollResolutionMs:50,
             physicalInput:false,scope:'Actual workbench keybindings; synthetic semantic down/readiness/release, not HID or Karabiner classification'},null,2));
-        console.log('BETTER_GIT_HELD_ENTRY_NATIVE_VERIFIED checks=16 sources=2 directions=2 index=unchanged');
+        console.log('BETTER_GIT_HELD_ENTRY_NATIVE_VERIFIED checks=20 sources=2 directions=2 index=unchanged');
     } else if (testClickedReview) {
         await request('open', {repo: 1});
         await request('settle-worktree');
