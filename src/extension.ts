@@ -241,6 +241,7 @@ let latestMouseHoldRequest: MouseHoldRequest | undefined;
 let settleOpeningMouseHold: (link: vscode.Uri, ready: boolean) => Promise<void> = async () => undefined;
 let clearStageHoldFeedbackRequest: (source?: MouseReviewSource) => void = () => undefined;
 let prepareStageHoldReleaseRequest: (source: MouseReviewSource, request: MouseHoldRequest) => void = () => undefined;
+let completeStageHoldReleaseRequest: (request: MouseHoldRequest) => void = () => undefined;
 let setStagePreviewModeRequest: (source: MouseReviewSource, enabled: boolean) => void = () => undefined;
 let adjustStageHoldSelectionRequest: (
     source: MouseReviewSource, direction: "up" | "down"
@@ -2076,7 +2077,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     let currentReviewTab: vscode.Tab | undefined;
     let currentReviewStaged = false;
     const stageHoldSelections = new Map<MouseReviewSource, ActiveMouseStageSelection>();
-    const releasedStageSelections = new WeakMap<MouseHoldRequest, ActiveMouseStageSelection>();
+    const releasedStageSelections = new Map<MouseHoldRequest, ActiveMouseStageSelection>();
     let stagePreviewMode: { source: MouseReviewSource; request: MouseHoldRequest } | undefined;
     const bindEyesPlayback = (source: "corsair" | "razer") => {
         const request = mouseHoldRequests.get(source);
@@ -2114,7 +2115,11 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     const activeStageSelection = (source: MouseReviewSource, request: MouseHoldRequest): ActiveMouseStageSelection | undefined =>
         request.releaseQueued ? releasedStageSelections.get(request) : stageHoldSelections.get(source);
     const setActiveStageSelection = (source: MouseReviewSource, request: MouseHoldRequest, selection: ActiveMouseStageSelection): void => {
-        if (request.releaseQueued) { releasedStageSelections.set(request, selection); }
+        if (request.releaseQueued) {
+            const previous = selectionUris(releasedStageSelections.get(request));
+            releasedStageSelections.set(request, selection);
+            reviewDecoEmitter.fire([...previous, ...selectionUris(selection)]);
+        }
         else { stageHoldSelections.set(source, selection); }
         requestScmLookahead();
     };
@@ -2243,6 +2248,14 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         if (selection?.request === request) { releasedStageSelections.set(request, selection); }
         clearStageHoldFeedback(source);
     };
+    // Ethan's "waiting to be adding" cue belongs to the released transaction, including its queue wait.
+    // Keep its exact marked set visible until that transaction settles; this never changes Git or Undo.
+    // — GPT-6.1 Sol
+    completeStageHoldReleaseRequest = request => {
+        const selection = releasedStageSelections.get(request);
+        releasedStageSelections.delete(request);
+        if (selection) { reviewDecoEmitter.fire(selectionUris(selection)); }
+    };
     setStagePreviewModeRequest = (source, enabled) => {
         const request = mouseHoldRequests.get(source);
         if (enabled) {
@@ -2272,7 +2285,6 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         const selection = releasedStageSelections.get(request) ?? stageHoldSelections.get(source);
         if (!selection || selection.request !== request) { return undefined; }
         const selected = selectedMouseStageItems(selection, request.excludePreviewOnRelease);
-        releasedStageSelections.delete(request);
         if (stageHoldSelections.get(source) === selection) { stageHoldSelections.delete(source); }
         reviewDecoEmitter.fire(selected.map(change => change.uri));
         // Keyboard/wand ranges can rebase their direction at the starting endpoint. Capture the
@@ -2447,6 +2459,8 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             clearStageHoldFeedbackRequest = () => undefined;
         }
         prepareStageHoldReleaseRequest = () => undefined;
+        completeStageHoldReleaseRequest = () => undefined;
+        releasedStageSelections.clear();
         setStagePreviewModeRequest = () => undefined;
         adjustStageHoldSelectionRequest = async () => undefined;
         navigateStageHoldPreviewRequest = async () => undefined;
@@ -2817,6 +2831,12 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     const reviewDecorationProvider: vscode.FileDecorationProvider = {
         onDidChangeFileDecorations: reviewDecoEmitter.event,
         provideFileDecoration(uri) {
+            if (vscode.workspace.getConfiguration("better-git-vscode").get<string>("currentFileBadge", "🔥🔥")
+                && [...releasedStageSelections].some(([request, selection]) =>
+                    selectedMouseStageItems(selection, request.excludePreviewOnRelease)
+                        .some(change => change.uri.path.toLowerCase() === uri.path.toLowerCase()))) {
+                return { badge: "⏳", propagate: false };
+            }
             const previewSelection = stagePreviewMode && stageHoldSelections.get(stagePreviewMode.source);
             // The explicit ratchet past an outer boundary approves its final file (explosion). Keep eyes
             // decoration and release exclusion on the shared model's same endpoint decision.
@@ -6645,7 +6665,9 @@ const stageReviewHoldOrigin = (
         mouseDebug(selected.length > 1
             ? `${label} release staged ${selected.length} files.`
             : `${label} release staged ${path.basename(origin.change.uri.fsPath)}.`);
-    }), held && !!request);
+    }), held && !!request).finally(() => {
+        if (request) { completeStageHoldReleaseRequest(request); }
+    });
 };
 
 const goToNextDiffOnce = async (

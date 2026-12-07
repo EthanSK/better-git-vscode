@@ -78,7 +78,8 @@ exports.run = async () => {
  const heldCommandPromises = [];
  const registerCommand = vscode.commands.registerCommand;
  if (recordHeldInput) vscode.commands.registerCommand = (command, callback, thisArg) => registerCommand(command,
-  ['better-git-vscode.cancel-mouse-hold-and-undo','better-git-vscode.cancel-mouse-hold'].includes(command) ? function(...args) {
+  ['better-git-vscode.cancel-mouse-hold-and-undo','better-git-vscode.cancel-mouse-hold',
+   'better-git-vscode.finish-mouse-navigation-hold','better-git-vscode.undo-last-stage-and-advance'].includes(command) ? function(...args) {
    const result = callback.apply(this,args);
    heldCommandPromises.push(Promise.resolve(result));
    return result;
@@ -132,6 +133,18 @@ exports.run = async () => {
     else if(request.action==='plain') value=await vscode.commands.executeCommand('vscode.open',vscode.Uri.file(path.join(roots[request.repo],request.file??'a.txt')), {preview:request.preview??true});
     else if(request.action==='working') value=await vscode.commands.executeCommand('git.openChange',vscode.Uri.file(path.join(roots[request.repo],request.file)));
     else if(request.action==='refresh') value=await git.getRepository(vscode.Uri.file(roots[request.repo])).status();
+    else if(request.action==='hold-stage') {
+     const repo=git.getRepository(vscode.Uri.file(roots[request.repo]));
+     const prototype=Object.getPrototypeOf(repo), original=prototype.add;
+     const releaseFile=path.join(root,'release-stage'), enteredFile=path.join(root,'stage-started');
+     fs.rmSync(releaseFile,{force:true}); fs.rmSync(enteredFile,{force:true});
+     prototype.add=async function(...args) {
+      prototype.add=original;
+      fs.writeFileSync(enteredFile,'entered');
+      while(!fs.existsSync(releaseFile)) await new Promise(resolve=>setTimeout(resolve,10));
+      return original.apply(this,args);
+     };
+    }
     else if(request.action==='hold-status') {
      handoffEvents.length=0; event('armed');
      const repo=git.getRepository(vscode.Uri.file(roots[request.repo])) ?? await git.openRepository(vscode.Uri.file(roots[request.repo]));

@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.7.1
+
+- Show ⏳ on the marked files after release while their staging action waits or finishes. Clear it on completion or failure and leave the Eyes preview unmarked.
+
 ## 1.7.0
 
 - Retain a held mouse review while its selected worktree loads, then start on that worktree. Releasing before it is ready leaves files unstaged.

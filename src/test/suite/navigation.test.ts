@@ -3249,6 +3249,104 @@ suite('SCM change navigation E2E', () => {
 		});
 	}
 
+	for (const source of ['corsair', 'razer']) {
+		for (const direction of ['next', 'previous'] as const) {
+			for (const mode of ['files', 'eyes', 'failure', 'badge-off'] as const) {
+				if ((mode === 'failure' && direction !== 'next') || (mode === 'badge-off' && (source !== 'corsair' || direction !== 'next'))) { continue; }
+				test(`staging progress ${source} ${direction} ${mode} covers Git wait and clears at completion`, async () => {
+					const config = vscode.workspace.getConfiguration('better-git-vscode');
+					const oldBadge = config.inspect<string>('currentFileBadge')?.globalValue;
+					const prototype = Object.getPrototypeOf(repo), originalAdd = prototype.add;
+					let unblock!: () => void;
+					let release: Thenable<unknown> | undefined;
+					try {
+						await config.update('currentFileBadge', mode === 'badge-off' ? '' : '🔥🔥', vscode.ConfigurationTarget.Global);
+						const names = ['progress_a.txt', 'progress_b.txt', 'progress_c.txt'];
+						for (const name of names) { write(name, name); }
+						await refreshUntil(() => names.every(isUntracked), 'progress fixture');
+						const start = direction === 'next' ? 0 : 2, end = direction === 'next' ? 2 : 0;
+						await openPlainAt(names[start], 0); await focusIsolatedTestWindow();
+						await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', {
+							source, direction, navigateOnButtonDown: false, ...(mode === 'eyes' ? { initialMode: 'changes' } : {}),
+						});
+						await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+						if (mode === 'eyes') {
+							for (let step = 0; step < 8 && extensionApi.getReviewDecorationBadge(wsUri(names[end])) !== '👀'; step++) {
+								await vscode.commands.executeCommand('better-git-vscode.navigate-mouse-stage-preview', source, direction);
+							}
+							assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(names[end])), '👀', 'fixture must reach the unstaged preview');
+						} else {
+							await vscode.commands.executeCommand('better-git-vscode.adjust-mouse-stage-selection', source, direction === 'next' ? 'down' : 'up');
+						}
+						const marked = names.filter((_, index) => index !== end);
+						const before = git('write-tree');
+						let entered!: () => void;
+						const staging = new Promise<void>(resolve => { entered = resolve; });
+						const gate = new Promise<void>(resolve => { unblock = resolve; });
+						prototype.add = async function (...args: unknown[]) {
+							entered(); await gate;
+							if (mode === 'failure') { throw new Error('controlled progress fixture failure'); }
+							return originalAdd.apply(this, args);
+						};
+						release = vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction });
+						await staging;
+						assert.strictEqual(git('write-tree'), before, 'waiting feedback cannot stage anything itself');
+						for (const name of marked) {
+							assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(name)), mode === 'badge-off' ? undefined : '⏳');
+						}
+						assert.notStrictEqual(extensionApi.getReviewDecorationBadge(wsUri(names[end])), '⏳', 'the unmarked preview cannot claim to be staging');
+						unblock(); await release;
+						for (const name of names) { assert.notStrictEqual(extensionApi.getReviewDecorationBadge(wsUri(name)), '⏳', 'completion must clear progress'); }
+						if (mode === 'failure') { assert.strictEqual(git('write-tree'), before, 'failed staging leaves the index unchanged'); }
+						else {
+							assert.strictEqual(git('diff --cached --name-only'), marked.join('\n'));
+							await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+							assert.strictEqual(git('write-tree'), before, 'one Undo restores the exact batch');
+						}
+					} finally {
+						unblock?.(); if (release) { await release; }
+						prototype.add = originalAdd;
+						await config.update('currentFileBadge', oldBadge, vscode.ConfigurationTarget.Global);
+					}
+				});
+			}
+		}
+	}
+
+	test('staging progress covers the queued release before Git can start', async () => {
+		const names = ['queue_progress_a.txt', 'queue_progress_b.txt', 'queue_progress_c.txt'];
+		for (const name of names) { write(name, name); }
+		await refreshUntil(() => names.every(isUntracked), 'queued progress fixture');
+		await openPlainAt(names[0], 0); await focusIsolatedTestWindow();
+		await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', { source: 'corsair', direction: 'next', navigateOnButtonDown: false });
+		await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', 'corsair');
+		const command = vscode.commands.executeCommand;
+		let unblock!: () => void, entered!: () => void;
+		const opening = new Promise<void>(resolve => { entered = resolve; });
+		const gate = new Promise<void>(resolve => { unblock = resolve; });
+		let step: Thenable<unknown> | undefined, release: Thenable<unknown> | undefined;
+		try {
+			vscode.commands.executeCommand = async function <T>(id: string, ...args: unknown[]): Promise<T> {
+				if (id === 'git.openChange' && args[0] instanceof vscode.Uri && args[0].path === wsUri(names[1]).path) { entered(); await gate; }
+				return command<T>(id, ...args);
+			};
+			step = command('better-git-vscode.adjust-mouse-stage-selection', 'corsair', 'down');
+			await opening;
+			release = command('better-git-vscode.finish-mouse-navigation-hold', { source: 'corsair', direction: 'next' });
+			await poll(() => extensionApi.getReviewDecorationBadge(wsUri(names[0])) === '⏳', 'queued release progress');
+			assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(names[1])), '⏳');
+			assert.strictEqual(git('diff --cached --name-only'), '', 'the queued action has not reached Git yet');
+			unblock(); await Promise.all([step, release]);
+			assert.strictEqual(git('diff --cached --name-only'), names.slice(0, 2).join('\n'));
+			for (const name of names) { assert.notStrictEqual(extensionApi.getReviewDecorationBadge(wsUri(name)), '⏳'); }
+			await command('better-git-vscode.undo-last-stage-and-advance');
+			assert.strictEqual(git('diff --cached --name-only'), '');
+		} finally {
+			unblock?.(); await Promise.allSettled([step, release]);
+			vscode.commands.executeCommand = command;
+		}
+	});
+
 	test('released batch commits despite a simultaneous editor switch and does not steal focus', async () => {
 		const config = vscode.workspace.getConfiguration('better-git-vscode');
 		await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);

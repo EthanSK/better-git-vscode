@@ -1,3 +1,9 @@
+## 2026-12-07 — Show the released set while staging waits
+
+Ethan reported that clearing the explosion/Eyes marks immediately on release made a queued stage look idle or failed. Keep the existing released-selection owner alive through its transaction and render ⏳ on its selected files until the release promise settles. Exclude the current Eyes preview, honour badge-off, and clear only that exact request in `finally`, including rejected Git writes and a superseded worktree. Already-admitted ratchets can still update the released selection; repaint those changes without relighting hold marks. This adds no timer, navigation queue, Git operation or Undo owner.
+
+The Mini passed 301 non-GUI and 28 focused editor checks, including all four physical source/direction combinations, queued-before-Git feedback, slow Git, failure cleanup, empty/preview exclusion, badge-off and one exact batch Undo. Four actual workbench release/Undo journeys also passed; screenshots showed the hourglasses on only the two marked rows, their disappearance after staging, and collapsed Staged Changes. These are controlled disposable Code inputs, not a physical HID acceptance claim. Retain the released Map only for the life of its queued transaction and clear it on disposal.
+
 ## 2026-12-07 — Check Settings Sync and the actual update restart control
 
 During the reviewed1.7.0 local-first trial, M4 Settings Sync replaced the on-disk1.7 registration with the then-validated Gallery1.6.3 at01:00:38, despite the local VSIX record being pinned. The working host still reported1.7.0. sharedprocess.log explicitly identified extensionInstallSource=settingsSync; this was not another source writer or the Marketplace verifier. Finish the normal authenticated/public-validation/byte-match gate, then reconcile through the supported unversioned Gallery install. Do not weaken Settings Sync or hand-edit extension metadata to hide the intermediate state.

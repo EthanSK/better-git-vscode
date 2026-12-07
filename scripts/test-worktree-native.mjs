@@ -31,6 +31,7 @@ const testStatusSort = process.argv.includes('--selected-status-sort');
 const testClickedReview = testSelectedStart || testNameSort || testToolbarSort || testTreeSort || testStatusSort;
 const testHeldClick = process.argv.includes('--held-click');
 const testHeldEntry = process.argv.includes('--held-entry');
+const testStagingProgress = process.argv.includes('--staging-progress');
 const testMergeLink = process.argv.includes('--merge-link');
 const testNoUnstaged = process.argv.includes('--no-unstaged');
 const testStageReveal = process.argv.includes('--stage-reveal');
@@ -102,7 +103,7 @@ fs.writeFileSync(workspace, JSON.stringify({ folders: (testSingleRepository ? [r
     // binding while still reporting hardware key code 7 to the release monitor.
     ...(testStagedGroupGuard ? { 'better-git-vscode.revealStagedInSourceControl': true } : {}), // legacy profile
     'better-git-vscode.dvorakMode': testKeyboardRepeat,
-    'better-git-vscode.debugLogging': testLookahead || testUsage || testKeyboardRepeat || testHeldEntry || process.env.BGV_NATIVE_DEBUG === '1',
+    'better-git-vscode.debugLogging': testLookahead || testUsage || testKeyboardRepeat || testHeldEntry || testStagingProgress || process.env.BGV_NATIVE_DEBUG === '1',
 } }));
 const profile = path.join(root, 'profile');
 fs.mkdirSync(path.join(profile, 'User'), { recursive: true });
@@ -121,7 +122,7 @@ const log = fs.openSync(path.join(evidence, 'native-worktree.log'), 'w');
 const child = spawn(executable, [workspace, `--user-data-dir=${profile}`, `--extensions-dir=${path.join(root, 'extensions')}`,
     `--extensionDevelopmentPath=${extensionRoot}`, `--extensionTestsPath=${path.join(extensionRoot, 'scripts/worktree-native-test-driver.cjs')}`,
     `--remote-debugging-port=${port}`, '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-telemetry'],
-{ env: { ...process.env, BGV_SWITCH_ROOT: root, BGV_LINK_RECEIPT_TEST: testLinkReceipt ? '1' : '', BGV_WORKTREE_USAGE_TEST: testUsage ? '1' : '', BGV_SCM_FOCUS_TRACE_TEST: testBackgroundPeers ? '1' : '', BGV_NATIVE_SINGLE: testSingleRepository ? '1' : '', BGV_EARLY_HANDOFF_TEST: testEarlyHandoff ? '1' : '', BGV_PREORDERED_API_TEST: testPreorderedApi ? '1' : '', BGV_HELD_ENTRY_TEST: testHeldEntry ? '1' : '' }, stdio: ['ignore', log, log] });
+{ env: { ...process.env, BGV_SWITCH_ROOT: root, BGV_LINK_RECEIPT_TEST: testLinkReceipt ? '1' : '', BGV_WORKTREE_USAGE_TEST: testUsage ? '1' : '', BGV_SCM_FOCUS_TRACE_TEST: testBackgroundPeers ? '1' : '', BGV_NATIVE_SINGLE: testSingleRepository ? '1' : '', BGV_EARLY_HANDOFF_TEST: testEarlyHandoff ? '1' : '', BGV_PREORDERED_API_TEST: testPreorderedApi ? '1' : '', BGV_HELD_ENTRY_TEST: testHeldEntry || testStagingProgress ? '1' : '' }, stdio: ['ignore', log, log] });
 let socket;
 let activationMonitor;
 let nextRequest = 0;
@@ -254,7 +255,50 @@ try {
         }
         await until(() => request('state'), state => state.focused, 'native window focus');
     }
-    if (testHeldEntry) {
+    if (testStagingProgress) {
+        const baseline = roots.map(repo => git(repo, 'status', '--porcelain=v1'));
+        const key = async (number, modifiers = 0) => {
+            const event = {key:'F'+number,code:'F'+number,windowsVirtualKeyCode:111+number,modifiers};
+            await send('Input.dispatchKeyEvent', {type:'keyDown',...event});
+            await send('Input.dispatchKeyEvent', {type:'keyUp',...event});
+        };
+        const badgePaint = (badge, file) => evaluate(`[...document.querySelectorAll('[role="treeitem"] .resource')].some(row => {
+            if(!row.querySelector('.monaco-icon-label[aria-label]')?.getAttribute('aria-label').startsWith(${JSON.stringify(path.join(roots[1],file)+' •')})) return false;
+            return [row,...row.querySelectorAll('*')].some(el=>{
+                const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+                return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'
+                    && ([...el.childNodes].some(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.includes(${JSON.stringify(badge)}))
+                        || ['::before','::after'].some(p=>getComputedStyle(el,p).content.includes(${JSON.stringify(badge)})));
+            }); })`);
+        for (const source of ['corsair','razer']) for (const direction of ['next','previous']) {
+            const names = direction==='next' ? ['a.txt','b.txt','c.txt'] : ['d.txt','c.txt','b.txt'];
+            await request('open',{repo:1});
+            await request('working',{repo:1,file:names[0]});
+            await request('command',{command:'better-git-vscode.begin-mouse-navigation-hold',args:[{source,direction,initialMode:'changes',navigateOnButtonDown:false}]});
+            await request('command',{command:'better-git-vscode.stage-hold-ready',args:[source]});
+            for (let step=0;step<12&&(await request('badge',{repo:1,file:names[2]})).value!=='👀';step++) {
+                await request('command',{command:'better-git-vscode.navigate-mouse-stage-preview',args:[source,direction]});
+            }
+            assert.equal((await request('badge',{repo:1,file:names[2]})).value,'👀','review reaches its excluded preview');
+            await request('hold-stage',{repo:1});
+            try {
+                await key(direction==='next'?18:19,source==='corsair'?6:12);
+                await until(()=>fs.existsSync(path.join(root,'stage-started')),Boolean,'real release reaches blocked Git add');
+                for (const file of names.slice(0,2)) { await until(()=>badgePaint('⏳',file),Boolean,'painted staging progress on '+file); }
+                assert.equal(await badgePaint('⏳',names[2]),false,'the excluded preview is not staging');
+                assert.deepEqual(roots.map(repo=>git(repo,'status','--porcelain=v1')),baseline,'progress has no Git side effect');
+                await capture(`staging-progress-${source}-${direction}`);
+            } finally { fs.writeFileSync(path.join(root,'release-stage'),'release'); }
+            await request('stage-settled');
+            assert.equal(git(roots[1],'diff','--cached','--name-only').trim(),[...names.slice(0,2),'staged.txt'].sort().join('\n'));
+            for (const file of names) { assert.notEqual((await request('badge',{repo:1,file})).value,'⏳','completion clears progress'); }
+            await capture(`staging-complete-${source}-${direction}`);
+            await key(16); await request('stage-settled');
+            assert.deepEqual(roots.map(repo=>git(repo,'status','--porcelain=v1')),baseline,'one real Undo restores the exact marked set');
+        }
+        fs.writeFileSync(path.join(evidence,'staging-progress-proof.json'),JSON.stringify({passed:4,physicalInput:false,
+            scope:'Actual release/Undo workbench keybindings and painted SCM badges; controlled Git wait, no production review'},null,2));
+    } else if (testHeldEntry) {
         const baseline = roots.map(repo => git(repo, 'status', '--porcelain=v1'));
         const inputEvents = () => JSON.parse(fs.readFileSync(path.join(root, 'held-input-events.json'), 'utf8'));
         // Native combined badges use a text span; a lone Better Git badge can use CSS generated
