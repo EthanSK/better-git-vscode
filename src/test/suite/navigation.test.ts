@@ -3546,7 +3546,7 @@ suite('SCM change navigation E2E', () => {
 	for (const source of ['corsair', 'razer', 'keyboard']) {
 		for (const direction of ['next', 'previous']) {
 			for (const eyes of [false, true]) {
-				test(`app switch commits the reduced ${source} ${direction} ${eyes ? 'eyes' : 'file'} batch without its current preview`, async () => {
+				test(`app switch commits every marked ${source} ${direction} ${eyes ? 'eyes' : 'file'} member and excludes only Eyes preview`, async () => {
 					const config = vscode.workspace.getConfiguration('better-git-vscode');
 					const previous = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
 					await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
@@ -3588,12 +3588,20 @@ suite('SCM change navigation E2E', () => {
 						const top = editor.visibleRanges[0].start.line;
 						const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
 						await switchAwayFromIsolatedTestWindow();
-						const expected = [...(direction === 'next' ? names.slice(0, 2) : names.slice(2)), 'switch_history.txt'].sort().join('\n');
+						const expected = [...(direction === 'next' ? names.slice(0, eyes ? 2 : 3) : names.slice(eyes ? 2 : 1)), 'switch_history.txt'].sort().join('\n');
 						await poll(() => git('diff --cached --name-only') === expected, 'interrupted batch to stage in the background');
 						assert.strictEqual(vscode.window.state.focused, false, 'background stage must not reactivate VS Code');
-						assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab, tab, 'interruption must not navigate');
-						assert.deepStrictEqual(editor.selection, cursor);
-						assert.strictEqual(editor.visibleRanges[0].start.line, top);
+						const afterTab = vscode.window.tabGroups.activeTabGroup.activeTab;
+						assert.strictEqual(activeTabPath(), wsUri(names[endpoint]).path, 'interruption must keep the same reviewed file');
+						if (eyes) { assert.strictEqual(afterTab, tab, 'the untouched Eyes preview keeps its exact tab'); }
+						const afterInput = afterTab?.input;
+						const afterUri = afterInput instanceof vscode.TabInputTextDiff ? afterInput.modified
+							: afterInput instanceof vscode.TabInputText ? afterInput.uri : undefined;
+						assert.ok(afterUri, 'the retained review still has an editor');
+						if (!eyes) { assert.strictEqual(afterUri.scheme, 'git', 'a newly staged visible file uses Index to avoid expanding Staged Changes'); }
+						const afterEditor = visibleEditorFor(afterUri)!;
+						assert.deepStrictEqual(afterEditor.selection, cursor);
+						assert.strictEqual(afterEditor.visibleRanges[0].start.line, top);
 						await finish();
 						await focusIsolatedTestWindow();
 						await finish();
@@ -3611,8 +3619,8 @@ suite('SCM change navigation E2E', () => {
 		}
 	}
 
-	for (const state of ['short', 'single', 'cancelled']) {
-		test(`app switch keeps an empty ${state} hold inert`, async () => {
+	for (const state of ['short', 'single', 'cancelled', 'marked-single']) {
+		test(`app switch ${state === 'marked-single' ? 'commits its marked single file' : `keeps an empty ${state} hold inert`}`, async () => {
 			const config = vscode.workspace.getConfiguration('better-git-vscode');
 			const previous = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
 			await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
@@ -3621,14 +3629,14 @@ suite('SCM change navigation E2E', () => {
 				await refreshUntil(() => isUntracked('switch_only.txt'), 'single app switch file');
 				await openPlainAt('switch_only.txt', 0);
 				await focusIsolatedTestWindow();
-				await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', { source: 'corsair', direction: 'next' });
+				await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', { source: 'corsair', direction: 'next', ...(state === 'single' ? { initialMode: 'changes' } : {}) });
 				if (state !== 'short') { await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', 'corsair'); }
 				if (state === 'cancelled') { await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance', 'corsair'); }
 				await switchAwayFromIsolatedTestWindow();
 				await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source: 'corsair', direction: 'next' });
 				await focusIsolatedTestWindow();
 				await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source: 'corsair', direction: 'next' });
-				assert.strictEqual(git('diff --cached --name-only'), '', 'short, excluded-only and explicitly cancelled holds cannot stage');
+				await poll(() => git('diff --cached --name-only') === (state === 'marked-single' ? 'switch_only.txt' : ''), 'only an explosion-marked single file may stage');
 				assert.strictEqual(activeTabPath(), wsUri('switch_only.txt').path);
 			} finally {
 				await focusIsolatedTestWindow();
@@ -6891,7 +6899,7 @@ suite('SCM change navigation E2E', () => {
 		});
 	}
 
-	test('keyboard review never takes over a mouse hold, and a later mouse hold ends it unstaged', async () => {
+	test('keyboard review never takes over a mouse hold, and a later mouse hold finishes its marked set', async () => {
 		const config = vscode.workspace.getConfiguration('better-git-vscode');
 		const previous = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
 		await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
@@ -6920,13 +6928,15 @@ suite('SCM change navigation E2E', () => {
 			await expectActiveTab(names[1]);
 			await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', { source: 'razer', direction: 'next' });
 			assert.strictEqual(extensionApi.isKeyboardReviewActive(), false, 'a new mouse hold ends the keyboard review');
-			assert.notStrictEqual(badge(names[0]), '💥💥', 'the keyboard selection is discarded unstaged');
+			assert.notStrictEqual(badge(names[0]), '💥💥', 'the keyboard selection has finished before the mouse takes over');
 			await keyboardReview.finish();
-			assert.strictEqual(git('diff --cached --name-only'), '', 'a superseded keyboard review cannot finish');
+			assert.strictEqual(git('diff --cached --name-only'), names[0], 'the handoff commits the old marked set and a stale keyboard finish is inert');
 			await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', 'razer');
 			await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source: 'razer', direction: 'next' });
-			assert.strictEqual(git('diff --cached --name-only'), names[1], 'only the mouse hold file is staged');
+			assert.strictEqual(git('diff --cached --name-only'), names.slice(0, 2).join('\n'), 'the new mouse hold stages its own file separately');
 			await extensionApi.whenStageTransactionsSettled();
+			await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+			assert.strictEqual(git('diff --cached --name-only'), names[0]);
 			await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
 			assert.strictEqual(git('diff --cached --name-only'), '');
 		} finally {
@@ -6985,28 +6995,176 @@ suite('SCM change navigation E2E', () => {
 		assert.strictEqual(git('diff --cached --name-only'), '', 'the earlier stage is still the latest Undo');
 	});
 
-	test('keyboard review ends unstaged when the immediate Stage + Next command runs', async () => {
-		const names = ['kb_imm_a.txt', 'kb_imm_b.txt', 'kb_imm_c.txt'];
-		for (const name of names) { write(name, name); }
-		await refreshUntil(() => names.every(isUntracked), 'keyboard immediate-stage files');
-		await openPlainAt(names[0], 0);
-		await focusIsolatedTestWindow();
-		try {
-			await keyboardReview.begin('next');
-			await keyboardReview.step('next');
-			await expectActiveTab(names[1]);
-			await vscode.commands.executeCommand('better-git-vscode.stage-and-next-changed-file');
-			assert.strictEqual(git('diff --cached --name-only'), names[1], 'the untagged command keeps its immediate meaning');
-			assert.strictEqual(extensionApi.isKeyboardReviewActive(), false);
-			assert.notStrictEqual(badge(names[0]), '💥💥');
+	for (const source of ['keyboard', 'corsair', 'razer'] as const) {
+		for (const direction of ['next', 'previous'] as const) {
+			for (const mode of ['eyes', 'files'] as const) {
+				test(`pending review handoff ${source} ${direction} ${mode} stages the marked set and current file once`, async () => {
+					const names = Array.from({ length: 7 }, (_, n) => `handoff_${n}.txt`);
+					write('handoff_existing.txt', 'already staged'); git('add handoff_existing.txt');
+					for (const name of names) { write(name, name); }
+					await refreshUntil(() => names.every(isUntracked), 'pending handoff files');
+					await extensionApi.whenStageTransactionsSettled();
+					const indexBefore = git('write-tree');
+					const start = direction === 'next' ? 2 : 4;
+					await openPlainAt(names[start], 0); await focusIsolatedTestWindow();
+					const sample = (option = false, shift = false, navigation = false) =>
+						extensionApi.sampleKeyboardReviewKeys!({ option, shift, navigation, usedShift: false });
+					const prototype = Object.getPrototypeOf(repo), originalAdd = prototype.add;
+					let addCalls = 0;
+					try {
+						if (source === 'keyboard') {
+							sample(); sample(true); sample(true, true); sample(true);
+							await extensionApi.whenKeyboardGestureSettled!();
+							await keyboardReview.step(direction); await keyboardReview.step(direction);
+							if (mode === 'files') { sample(true, true); sample(true); await extensionApi.whenKeyboardGestureSettled!(); }
+						} else {
+							await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', {
+								source, direction, initialMode: mode === 'eyes' ? 'changes' : 'files',
+							});
+							await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+							for (let step = 0; step < 2; step++) {
+								if (mode === 'eyes') { await vscode.commands.executeCommand('better-git-vscode.navigate-mouse-stage-preview', source, direction); }
+								else { await vscode.commands.executeCommand('better-git-vscode.adjust-mouse-stage-selection', source, direction === 'next' ? 'down' : 'up'); }
+							}
+						}
+						await expectActiveTab(names[direction === 'next' ? 4 : 2]);
+						assert.strictEqual(badge(names[start]), '💥💥', 'the already-reviewed starting file must be marked');
+						assert.strictEqual(git('write-tree'), indexBefore, 'the review is still pending');
+						prototype.add = async function (...args: unknown[]) { addCalls++; return originalAdd.apply(this, args); };
+						if (source === 'keyboard') { sample(true, true, true); }
+						await vscode.commands.executeCommand(`better-git-vscode.stage-and-${direction}-changed-file`, source === 'keyboard'
+							? { source: 'keyboard', physicalKey: direction === 'next' ? 'x' : 'z' } : undefined);
+						assert.deepStrictEqual(git('diff --cached --name-only').split('\n').sort(),
+							[...names.slice(2, 5), 'handoff_existing.txt'].sort(), 'one stage keeps the marked set and includes the current file');
+						assert.strictEqual(addCalls, 1, 'the handoff must be a single batch, not a release plus a second current-file stage');
+						await expectActiveTab(names[direction === 'next' ? 5 : 1]);
+						assert.strictEqual(extensionApi.isKeyboardReviewActive(), false);
+						if (source === 'keyboard') {
+							sample(true); // Option remains down after the shifted action.
+							sample(); await extensionApi.whenKeyboardGestureSettled!();
+							await keyboardReview.finish();
+						} else { await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction }); }
+						assert.strictEqual(addCalls, 1, 'the later physical release cannot stage again');
+						await extensionApi.whenStageTransactionsSettled();
+						await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+						assert.strictEqual(git('write-tree'), indexBefore, 'one Undo restores every member and preserves earlier staged work');
+					} finally {
+						prototype.add = originalAdd;
+						if (source === 'keyboard') { sample(); await keyboardReview.cancel(); }
+						else { await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold', source); }
+					}
+				});
+			}
+		}
+	}
+
+	for (const source of ['corsair', 'razer'] as const) {
+		for (const direction of ['next', 'previous'] as const) {
+			for (const route of ['ordinary', 'smart', 'keyboard-step'] as const) {
+				for (const reversed of [false, true]) {
+				test(`pending review navigation handoff ${source} ${direction} ${route} ${reversed ? 'reversed' : 'same'} keeps its queued press`, async () => {
+					const names = Array.from({ length: 7 }, (_, n) => `queued_handoff_${n}.txt`);
+					for (const name of names) { write(name, name); }
+					await refreshUntil(() => names.every(isUntracked), 'queued navigation handoff files');
+					await extensionApi.whenStageTransactionsSettled();
+					const indexBefore = git('write-tree');
+					const heldDirection = reversed ? (direction === 'next' ? 'previous' : 'next') : direction;
+					const start = heldDirection === 'next' ? 2 : 4;
+					await openPlainAt(names[start], 0); await focusIsolatedTestWindow();
+					const hold = { source, direction: heldDirection, initialMode: 'files' };
+					await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+					await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+					for (let n = 0; n < 2; n++) {
+						await vscode.commands.executeCommand('better-git-vscode.adjust-mouse-stage-selection', source, heldDirection === 'next' ? 'down' : 'up');
+					}
+					const prototype = Object.getPrototypeOf(repo), originalAdd = prototype.add;
+					let addCalls = 0;
+					const config = vscode.workspace.getConfiguration('better-git-vscode');
+					const oldDebug = config.inspect<boolean>('debugLogging')?.globalValue;
+					try {
+						await config.update('debugLogging', true, vscode.ConfigurationTarget.Global);
+						prototype.add = async function (...args: unknown[]) { addCalls++; return originalAdd.apply(this, args); };
+						if (route === 'ordinary') { await vscode.commands.executeCommand(`better-git-vscode.${direction}-scm-change`); }
+						else if (route === 'smart') { await vscode.commands.executeCommand(`better-git-vscode.smart-${direction === 'next' ? 'back' : 'forward'}`); }
+						else { await vscode.commands.executeCommand('better-git-vscode.step-keyboard-review', direction); }
+						await extensionApi.whenReviewNavigationSettled!();
+						assert.strictEqual(git('diff --cached --name-only'), names.slice(2, 5).join('\n'));
+						assert.strictEqual(addCalls, 1);
+						const expectedPath = wsUri(names[direction === 'next' ? 5 : 1]).path;
+						if (activeTabPath() !== expectedPath) {
+							console.log('HANDOFF_TRACE', extensionApi.getMouseDebugTrace().slice(-12));
+							const logs = path.join(process.env.BGV_TEST_USER_DATA_PATH!, 'logs');
+							const readLogs = (directory: string, depth = 0): void => {
+								if (depth > 6 || !fs.existsSync(directory)) { return; }
+								for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+									const file = path.join(directory, entry.name);
+									if (entry.isDirectory()) { readLogs(file, depth + 1); }
+									else if (entry.name.includes('Better Git')) { console.log('HANDOFF_LOG', fs.readFileSync(file, 'utf8').split('\n').slice(-70).join('\n')); }
+								}
+							};
+							readLogs(logs);
+						}
+						assert.strictEqual(activeTabPath(), expectedPath, 'the completed action must retain the queued navigation');
+						await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+						assert.strictEqual(addCalls, 1, 'the old physical release remains inert');
+						await extensionApi.whenStageTransactionsSettled();
+						await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+						assert.strictEqual(git('write-tree'), indexBefore, 'one Undo restores this whole batch');
+					} finally { prototype.add = originalAdd; await config.update('debugLogging', oldDebug, vscode.ConfigurationTarget.Global); await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold', source); }
+				});
+				}
+			}
+		}
+	}
+
+	for (const direction of ['next', 'previous'] as const) {
+		test(`pending review smart navigation ${direction} continues its marked set`, async () => {
+			const names = Array.from({ length: 5 }, (_, n) => `smart_pending_${n}.txt`);
+			for (const name of names) { write(name, name); }
+			await refreshUntil(() => names.every(isUntracked), 'smart pending files');
+			await openPlainAt(names[direction === 'next' ? 0 : 4], 0); await focusIsolatedTestWindow();
+			await keyboardReview.begin(direction); await keyboardReview.step(direction);
+			await vscode.commands.executeCommand(`better-git-vscode.smart-${direction === 'next' ? 'back' : 'forward'}`);
+			await expectActiveTab(names[2]);
+			assert.strictEqual(extensionApi.isKeyboardReviewActive(), true, 'smart navigation must preserve the same pending session');
+			assert.strictEqual(git('diff --cached --name-only'), '', 'continuing a review never stages early');
 			await keyboardReview.finish();
-			assert.strictEqual(git('diff --cached --name-only'), names[1], 'the replaced review cannot stage later');
+			assert.strictEqual(git('diff --cached --name-only'), (direction === 'next' ? names.slice(0, 2) : names.slice(3)).join('\n'));
 			await extensionApi.whenStageTransactionsSettled();
 			await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
 			assert.strictEqual(git('diff --cached --name-only'), '');
-		} finally {
-			await keyboardReview.cancel();
-		}
+		});
+	}
+
+	for (const command of ['stage-current-file', 'stage-current-file-and-advance']) {
+		test(`pending review ${command} finishes the whole marked batch once`, async () => {
+			const names = ['title_pending_a.txt', 'title_pending_b.txt', 'title_pending_c.txt', 'title_pending_d.txt'];
+			for (const name of names) { write(name, name); }
+			await refreshUntil(() => names.every(isUntracked), 'title stage pending files');
+			await openPlainAt(names[0], 0); await focusIsolatedTestWindow();
+			await keyboardReview.begin('next'); await keyboardReview.step('next'); await keyboardReview.step('next');
+			await vscode.commands.executeCommand(`better-git-vscode.${command}`);
+			assert.strictEqual(git('diff --cached --name-only'), names.slice(0, 3).join('\n'));
+			await expectActiveTab(names[command.endsWith('advance') ? 3 : 2]);
+			await keyboardReview.finish();
+			await extensionApi.whenStageTransactionsSettled();
+			await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+			assert.strictEqual(git('diff --cached --name-only'), '', 'one Undo restores all files from the title action');
+		});
+	}
+
+	test('pending review queued step and shifted stage finish in input order without a second release stage', async () => {
+		const names = ['shift_queue_a.txt', 'shift_queue_b.txt', 'shift_queue_c.txt', 'shift_queue_d.txt'];
+		for (const name of names) { write(name, name); }
+		await refreshUntil(() => names.every(isUntracked), 'queued shifted files');
+		await openPlainAt(names[0], 0); await focusIsolatedTestWindow();
+		await keyboardReview.begin('next');
+		await Promise.all([keyboardReview.step('next'), vscode.commands.executeCommand('better-git-vscode.stage-and-next-changed-file')]);
+		assert.strictEqual(git('diff --cached --name-only'), names.slice(0, 2).join('\n'));
+		await expectActiveTab(names[2]);
+		await keyboardReview.finish(); await extensionApi.whenStageTransactionsSettled();
+		await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+		assert.strictEqual(git('diff --cached --name-only'), '');
 	});
 
 	test('keyboard review app switch stages reviewed files once without its preview', async () => {
@@ -7092,7 +7250,7 @@ suite('SCM change navigation E2E', () => {
 		}
 	});
 
-	test('keyboard review yields to a Magic Wand begin without staging', async () => {
+	test('keyboard review finishes its marked set before a Magic Wand begin', async () => {
 		const ext = vscode.workspace.getConfiguration('extensions');
 		const previous = ext.inspect<string[]>('confirmedUriHandlerExtensionIds')?.globalValue;
 		await ext.update('confirmedUriHandlerExtensionIds', ['ethansk.better-git-vscode'], vscode.ConfigurationTarget.Global);
@@ -7112,13 +7270,15 @@ suite('SCM change navigation E2E', () => {
 			await poll(() => !extensionApi.isKeyboardReviewActive() && badge(names[0]) !== '💥💥',
 				'the wand begin to replace the keyboard review');
 			await poll(() => badge(names[1]) === '👀', 'the wand to review the current file');
-			assert.strictEqual(git('diff --cached --name-only'), '');
+			assert.strictEqual(git('diff --cached --name-only'), names[0], 'the confirmed keyboard marks finish before the wand starts');
 			await send('cancel', 2);
 			// CLI exit only acknowledges dispatch. Let the native URI reach this host before the
 			// final test shuts it down, otherwise its late launch can reopen the disposable profile.
 			await poll(() => badge(names[1]) !== '👀', 'wand cancel handled before test-host shutdown');
 			await keyboardReview.finish();
-			assert.strictEqual(git('diff --cached --name-only'), '', 'neither the replaced review nor the cancelled wand stages');
+			assert.strictEqual(git('diff --cached --name-only'), names[0], 'wand cancellation cannot undo or add to the previously finished keyboard set');
+			await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+			assert.strictEqual(git('diff --cached --name-only'), '');
 		} finally {
 			await keyboardReview.cancel();
 			await ext.update('confirmedUriHandlerExtensionIds', previous, vscode.ConfigurationTarget.Global);

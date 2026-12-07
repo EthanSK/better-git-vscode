@@ -32,6 +32,7 @@ const testClickedReview = testSelectedStart || testNameSort || testToolbarSort |
 const testHeldClick = process.argv.includes('--held-click');
 const testHeldEntry = process.argv.includes('--held-entry');
 const testStagingProgress = process.argv.includes('--staging-progress');
+const testPendingHandoff = process.argv.includes('--pending-handoff');
 const testMergeLink = process.argv.includes('--merge-link');
 const testNoUnstaged = process.argv.includes('--no-unstaged');
 const testStageReveal = process.argv.includes('--stage-reveal');
@@ -102,8 +103,8 @@ fs.writeFileSync(workspace, JSON.stringify({ folders: (testSingleRepository ? [r
     // The dedicated Mini uses Dvorak - QWERTY Cmd. Physical X is therefore the contributed Shift+Option+Q
     // binding while still reporting hardware key code 7 to the release monitor.
     ...(testStagedGroupGuard ? { 'better-git-vscode.revealStagedInSourceControl': true } : {}), // legacy profile
-    'better-git-vscode.dvorakMode': testKeyboardRepeat,
-    'better-git-vscode.debugLogging': testLookahead || testUsage || testKeyboardRepeat || testHeldEntry || testStagingProgress || process.env.BGV_NATIVE_DEBUG === '1',
+    'better-git-vscode.dvorakMode': testKeyboardRepeat || testPendingHandoff,
+    'better-git-vscode.debugLogging': testLookahead || testUsage || testKeyboardRepeat || testHeldEntry || testStagingProgress || testPendingHandoff || process.env.BGV_NATIVE_DEBUG === '1',
 } }));
 const profile = path.join(root, 'profile');
 fs.mkdirSync(path.join(profile, 'User'), { recursive: true });
@@ -122,7 +123,7 @@ const log = fs.openSync(path.join(evidence, 'native-worktree.log'), 'w');
 const child = spawn(executable, [workspace, `--user-data-dir=${profile}`, `--extensions-dir=${path.join(root, 'extensions')}`,
     `--extensionDevelopmentPath=${extensionRoot}`, `--extensionTestsPath=${path.join(extensionRoot, 'scripts/worktree-native-test-driver.cjs')}`,
     `--remote-debugging-port=${port}`, '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-telemetry'],
-{ env: { ...process.env, BGV_SWITCH_ROOT: root, BGV_LINK_RECEIPT_TEST: testLinkReceipt ? '1' : '', BGV_WORKTREE_USAGE_TEST: testUsage ? '1' : '', BGV_SCM_FOCUS_TRACE_TEST: testBackgroundPeers ? '1' : '', BGV_NATIVE_SINGLE: testSingleRepository ? '1' : '', BGV_EARLY_HANDOFF_TEST: testEarlyHandoff ? '1' : '', BGV_PREORDERED_API_TEST: testPreorderedApi ? '1' : '', BGV_HELD_ENTRY_TEST: testHeldEntry || testStagingProgress ? '1' : '' }, stdio: ['ignore', log, log] });
+{ env: { ...process.env, BGV_SWITCH_ROOT: root, BGV_LINK_RECEIPT_TEST: testLinkReceipt ? '1' : '', BGV_WORKTREE_USAGE_TEST: testUsage ? '1' : '', BGV_SCM_FOCUS_TRACE_TEST: testBackgroundPeers ? '1' : '', BGV_NATIVE_SINGLE: testSingleRepository ? '1' : '', BGV_EARLY_HANDOFF_TEST: testEarlyHandoff ? '1' : '', BGV_PREORDERED_API_TEST: testPreorderedApi ? '1' : '', BGV_HELD_ENTRY_TEST: testHeldEntry || testStagingProgress || testPendingHandoff ? '1' : '' }, stdio: ['ignore', log, log] });
 let socket;
 let activationMonitor;
 let nextRequest = 0;
@@ -255,7 +256,7 @@ try {
         }
         await until(() => request('state'), state => state.focused, 'native window focus');
     }
-    if (testStagingProgress) {
+    if (testStagingProgress || testPendingHandoff) {
         const baseline = roots.map(repo => git(repo, 'status', '--porcelain=v1'));
         const key = async (number, modifiers = 0) => {
             const event = {key:'F'+number,code:'F'+number,windowsVirtualKeyCode:111+number,modifiers};
@@ -270,6 +271,94 @@ try {
                     && ([...el.childNodes].some(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.includes(${JSON.stringify(badge)}))
                         || ['::before','::after'].some(p=>getComputedStyle(el,p).content.includes(${JSON.stringify(badge)})));
             }); })`);
+        if (testPendingHandoff) {
+            const sample = (option=false,shift=false,navigation=false) => request('review-keys',{keys:{option,shift,navigation,usedShift:false}});
+            const tap = async()=>{await sample(true,true);await sample(true);};
+            const character = async(name,code,virtual,modifiers) => {
+                const event={key:name,code,windowsVirtualKeyCode:virtual,modifiers};
+                await send('Input.dispatchKeyEvent',{type:'keyDown',...event});
+                await send('Input.dispatchKeyEvent',{type:'keyUp',...event});
+            };
+            for (const direction of ['next','previous']) for (const mode of ['eyes','files']) {
+                const names=direction==='next'?['a.txt','b.txt','c.txt','d.txt']:['d.txt','c.txt','b.txt','a.txt'];
+                // Prior Undo may reveal its restored stage resource. Start each case through a fresh
+                // real worktree link, and establish its normal collapsed baseline before reviewing.
+                await request('open',{repo:0}); await request('open',{repo:1});
+                await request('settle-worktree');
+                await until(()=>evaluate(rowsExpression),rows=>rows.find(row=>row.aria==='Staged Changes')?.expanded==='false','fresh handoff baseline is collapsed');
+                await request('working',{repo:1,file:names[0]});
+                await sample(); await sample(true); await tap();
+                for(let i=0;i<2;i++) {
+                    const target=path.join(roots[1],names[i+1]);
+                    // Previous may first select the current hunk before crossing its file boundary.
+                    // Observe each real command's completion trace; never assume one key means one file.
+                    for(let press=0;press<4;press++) {
+                        const before=JSON.stringify((await request('state')).mouseTrace);
+                        await character(direction==='next'?'v':'w',direction==='next'?'KeyV':'KeyW',direction==='next'?86:87,1);
+                        await until(()=>request('state'),state=>state.activeTabResource===target || JSON.stringify(state.mouseTrace)!==before,'real Option review step completes');
+                        await request('settle-navigation');
+                        if((await request('state')).activeTabResource===target) break;
+                    }
+                    assert.equal((await request('state')).activeTabResource,target,'real Option navigation '+names[i+1]);
+                }
+                if(mode==='files') await tap();
+                assert.equal((await request('badge',{repo:1,file:names[0]})).value,'💥💥');
+                assert.equal((await request('badge',{repo:1,file:names[2]})).value,mode==='files'?'💥💥':'👀');
+                await request('hold-stage',{repo:1});
+                try {
+                    await sample(true,true,true);
+                    // Actual contributed Dvorak Shift+Option bindings, not a direct stage-command RPC.
+                    await character(direction==='next'?'q':'w',direction==='next'?'KeyQ':'KeyW',direction==='next'?81:87,9);
+                    await until(()=>fs.existsSync(path.join(root,'stage-started')),Boolean,'shifted binding reaches blocked batch add');
+                    for(const file of names.slice(0,2)) await until(()=>badgePaint('⏳',file),Boolean,'marked row shows pending cue '+file);
+                    assert.deepEqual(roots.map(repo=>git(repo,'status','--porcelain=v1')),baseline,'the waiting action has not staged early');
+                    await sample(true); // Option still held after Shift/Next are released.
+                    assert.equal((await request('state')).keyboardReviewActive,false,'the explicit action owns completion');
+                    await capture(`pending-handoff-${direction}-${mode}-waiting`);
+                } finally {fs.writeFileSync(path.join(root,'release-stage'),'release');}
+                await request('stage-settled');
+                const expected=[...names.slice(0,3),'staged.txt'].sort().join('\n');
+                assert.equal(git(roots[1],'diff','--cached','--name-only').trim(),expected,'all marked files and the explicit current file stage together');
+                await until(()=>request('state'),state=>state.activeTabResource===path.join(roots[1],names[3]),'the same action advances once');
+                await sample(); await request('stage-settled');
+                assert.equal(git(roots[1],'diff','--cached','--name-only').trim(),expected,'all-up cannot stage the following file');
+                for(const file of names) assert.notEqual((await request('badge',{repo:1,file})).value,'⏳');
+                assert.equal((await evaluate(rowsExpression)).some(row=>row.aria==='Staged Changes'&&row.expanded==='true'),false,'Staged Changes stays collapsed');
+                await capture(`pending-handoff-${direction}-${mode}-complete`);
+                await key(16); await request('stage-settled');
+                assert.deepEqual(roots.map(repo=>git(repo,'status','--porcelain=v1')),baseline,'one real Undo restores every staged batch member');
+            }
+            for(const source of ['corsair','razer']) for(const direction of ['next','previous']) {
+                const names=direction==='next'?['a.txt','b.txt','c.txt','d.txt']:['d.txt','c.txt','b.txt','a.txt'];
+                await request('open',{repo:0}); await request('open',{repo:1}); await request('settle-worktree');
+                await request('working',{repo:1,file:names[0]});
+                const hold={source,direction,initialMode:'files',navigateOnButtonDown:false};
+                await request('command',{command:'better-git-vscode.begin-mouse-navigation-hold',args:[hold]});
+                await request('command',{command:'better-git-vscode.stage-hold-ready',args:[source]});
+                for(let n=0;n<2;n++) await request('command',{command:'better-git-vscode.adjust-mouse-stage-selection',args:[source,direction==='next'?'down':'up']});
+                assert.equal((await request('badge',{repo:1,file:names[2]})).value,'💥💥');
+                await request('hold-stage',{repo:1});
+                try {
+                    await character(direction==='next'?'v':'w',direction==='next'?'KeyV':'KeyW',direction==='next'?86:87,1);
+                    await until(()=>fs.existsSync(path.join(root,'stage-started')),Boolean,'ordinary navigation captures the mouse batch');
+                    for(const file of names.slice(0,3)) await until(()=>badgePaint('⏳',file),Boolean,'ordinary handoff pending cue '+file);
+                    await capture(`ordinary-handoff-${source}-${direction}-waiting`);
+                } finally {fs.writeFileSync(path.join(root,'release-stage'),'release');}
+                await request('stage-settled');
+                await until(()=>request('state'),state=>state.activeTabResource===path.join(roots[1],names[3]),'queued ordinary press is preserved');
+                const expected=[...names.slice(0,3),'staged.txt'].sort().join('\n');
+                assert.equal(git(roots[1],'diff','--cached','--name-only').trim(),expected);
+                await request('command',{command:'better-git-vscode.finish-mouse-navigation-hold',args:[hold]});
+                assert.equal(git(roots[1],'diff','--cached','--name-only').trim(),expected,'late mouse release stays inert');
+                assert.equal((await evaluate(rowsExpression)).some(row=>row.aria==='Staged Changes'&&row.expanded==='true'),false);
+                await capture(`ordinary-handoff-${source}-${direction}-complete`);
+                await key(16); await request('stage-settled');
+                assert.deepEqual(roots.map(repo=>git(repo,'status','--porcelain=v1')),baseline,'ordinary handoff is one exact Undo');
+            }
+            fs.writeFileSync(path.join(evidence,'pending-handoff-proof.json'),JSON.stringify({passed:8,physicalInput:false,
+                scope:'Real contributed shifted navigation/Undo bindings and painted SCM cue, both directions/modes; isolated modifier-state samples, no production input'},null,2));
+            console.log('BETTER_GIT_PENDING_HANDOFF_NATIVE_VERIFIED checks=8');
+        } else {
         for (const source of ['corsair','razer']) for (const direction of ['next','previous']) {
             const names = direction==='next' ? ['a.txt','b.txt','c.txt'] : ['d.txt','c.txt','b.txt'];
             await request('open',{repo:1});
@@ -298,6 +387,7 @@ try {
         }
         fs.writeFileSync(path.join(evidence,'staging-progress-proof.json'),JSON.stringify({passed:4,physicalInput:false,
             scope:'Actual release/Undo workbench keybindings and painted SCM badges; controlled Git wait, no production review'},null,2));
+        }
     } else if (testHeldEntry) {
         const baseline = roots.map(repo => git(repo, 'status', '--porcelain=v1'));
         const inputEvents = () => JSON.parse(fs.readFileSync(path.join(root, 'held-input-events.json'), 'utf8'));

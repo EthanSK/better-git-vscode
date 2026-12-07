@@ -21,7 +21,7 @@ export class KeyboardReviewGesture {
         private readonly release: () => void,
         private readonly currentReviewMode?: () => KeyboardReviewMode) {}
 
-    // Legacy Option+Shift+Next/Previous owns that entire chord, including repeats and its eventual release.
+    // Option+Shift+Next/Previous completes any marked batch in its command handler, then owns the chord so its eventual release cannot finish a second time.
     consumeStageShortcut(): void { this.consumed = true; this.shiftTap = false; this.collecting = false; this.mode = "normal"; }
 
     cancel(): void {

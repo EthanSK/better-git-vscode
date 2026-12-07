@@ -318,7 +318,7 @@ suite('Worktree link E2E', () => {
         assert.strictEqual(activePath(), path.join(target, 'review.txt'));
         fs.writeFileSync(path.join(root, 'review.txt'), 'base\n');
     });
-    test('a new worktree link retires an armed Razer hold from the previous worktree', async () => {
+    test('a new worktree link finishes the marked Razer set and ignores its later release', async () => {
         await resetTarget();
         const hold = { source: 'razer', direction: 'next' };
         fs.writeFileSync(path.join(root, 'review.txt'), 'older work\n');
@@ -331,7 +331,7 @@ suite('Worktree link E2E', () => {
             await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', vscode.Uri.file(target));
             await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
             assert.strictEqual(activePath(), path.join(target, 'review.txt'));
-            assert.strictEqual(runGit(root, 'diff', '--cached', '--name-only'), '');
+            assert.strictEqual(runGit(root, 'diff', '--cached', '--name-only').trim(), 'review.txt', 'only the already-marked old set commits at the handoff');
             assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '');
 
             // A fresh press belongs to the new worktree, including its own Undo.
@@ -345,6 +345,39 @@ suite('Worktree link E2E', () => {
             runGit(root, 'restore', '--staged', '--worktree', 'review.txt');
         }
     });
+    for (const released of [false, true]) {
+        test(`pending worktree handoff preserves the ${released ? 'already released' : 'still marked'} batch in its captured repository`, async () => {
+            await resetTarget(); runGit(target, 'clean', '-fd');
+            fs.writeFileSync(path.join(root, 'review.txt'), 'marked old work\n');
+            fs.writeFileSync(path.join(root, 'zz-marked.txt'), 'second marked file\n');
+            fs.writeFileSync(path.join(target, 'review.txt'), 'unreviewed new work\n');
+            let finish: Thenable<unknown> | undefined;
+            try {
+                await vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', vscode.Uri.file(root));
+                const hold = { source: 'razer', direction: 'next' };
+                await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+                await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', 'razer');
+                await vscode.commands.executeCommand('better-git-vscode.adjust-mouse-stage-selection', 'razer', 'down');
+                assert.strictEqual(api.getReviewDecorationBadge(vscode.Uri.file(path.join(root, 'review.txt'))), '💥💥');
+                assert.strictEqual(api.getReviewDecorationBadge(vscode.Uri.file(path.join(root, 'zz-marked.txt'))), '💥💥');
+                if (released) { finish = vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold); }
+                const opened = vscode.commands.executeCommand('better-git-vscode.open-worktree-in-source-control', vscode.Uri.file(target));
+                await Promise.all([finish, opened]);
+                await api.whenReviewNavigationSettled(); await api.whenStageTransactionsSettled();
+                assert.strictEqual(runGit(root, 'diff', '--cached', '--name-only').trim(), 'review.txt\nzz-marked.txt');
+                assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '', 'no file in the new worktree was approved');
+                assert.strictEqual(activePath(), path.join(target, 'review.txt'), 'the captured stage cannot reclaim the old view');
+                const exactOldIndex = runGit(root, 'write-tree');
+                await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+                assert.strictEqual(runGit(root, 'write-tree'), exactOldIndex, 'a late release cannot create another stage');
+            } finally {
+                await Promise.allSettled([finish]);
+                runGit(root, 'restore', '--staged', '--worktree', 'review.txt');
+                runGit(root, 'reset', '--', 'zz-marked.txt'); fs.rmSync(path.join(root, 'zz-marked.txt'), { force: true });
+            }
+        });
+    }
+
     test('a Razer hold while a different worktree is loading cannot cancel the link or stage the old file', async () => {
         await resetTarget();
         const old = vscode.Uri.file(path.join(root, 'review.txt'));

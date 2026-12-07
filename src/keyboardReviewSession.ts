@@ -11,7 +11,8 @@
 // extension.ts implements this as one more review-hold source ("keyboard") on the existing hold machinery, so
 // navigation, decorations, staging and Undo are shared rather than duplicated. This module only owns the rules
 // that keep that source isolated: when a keyboard review may begin, where a keyboard press is routed, and when
-// another gesture supersedes it. It never imports VS Code, so the rules are unit-tested directly.
+// another gesture supersedes it. Normal handoffs finish the marked set through the existing release owner
+// before clearing feedback; explicit cancel still discards it. This module never imports VS Code.
 
 export type KeyboardReviewDirection = "next" | "previous";
 
@@ -62,8 +63,8 @@ export const routeChangeNavigation = <H extends KeyboardReviewHold>(
     holds: KeyboardReviewHolds<H>, source: unknown
 ): "review" | "navigate" => source === undefined && liveKeyboardReview(holds) ? "review" : "navigate";
 
-// Clearing hold feedback for every source (another gesture beginning, immediate staging, ordinary navigation)
-// or for the keyboard itself retires a still-active keyboard request without staging anything. A queued finish
+// Normal actions finish the marked set before clearing feedback. Any remaining clear for every source
+// or the keyboard itself only retires its still-active request; the display cleanup never writes Git. A queued finish
 // keeps its captured transaction, and a cancellation in progress (already inactive) keeps its origin so it can
 // restore the starting view. Clearing another single source leaves the keyboard review alone.
 export const keyboardReviewEndsWithFeedbackClear = <H extends KeyboardReviewHold>(

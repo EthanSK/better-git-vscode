@@ -39,7 +39,7 @@ suite("Keyboard modifier cycle and release", () => {
         assert.deepStrictEqual(events, ["changes"]);
         gesture.sample(keys()); assert.deepStrictEqual(events, ["changes", "finish"]);
     });
-    test("legacy stage shortcut consumes the tap, pending batch and its final release", () => {
+    test("immediate stage shortcut consumes its tap and duplicate release after the command owns batch completion", () => {
         const { gesture, events, tap } = create(); tap();
         gesture.sample(keys(true, true)); gesture.consumeStageShortcut();
         gesture.sample(keys(true, true, true)); gesture.sample(keys(true, false, false, true));

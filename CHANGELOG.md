@@ -1,5 +1,11 @@
 # Change Log
 
+## 1.7.2
+
+- Keep the pending marked set when Shift+Next/Previous stages the current file. Stage the set and current file together with one Undo.
+- Finish marked files on normal review handoffs and app switches, keeping captured staging in its original worktree. Explicit cancellation still cancels.
+- Keep Smart Next/Previous inside an active keyboard review.
+
 ## 1.7.1
 
 - Show ⏳ on the marked files after release while their staging action waits or finishes. Clear it on completion or failure and leave the Eyes preview unmarked.
