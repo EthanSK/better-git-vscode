@@ -18,6 +18,7 @@ fs.mkdirSync(evidence, { recursive: true });
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const testLinkBackground = process.argv.includes('--link-background');
+const testInterruptedCollapse = process.argv.includes('--interrupted-staged-collapse');
 const testEarlyHandoff = process.argv.includes('--early-app-handoff');
 const testLinkReceipt = process.argv.includes('--link-receipt');
 const testLinkStayBackground = testEarlyHandoff || testLinkReceipt || process.argv.includes('--link-stay-background');
@@ -123,7 +124,7 @@ const log = fs.openSync(path.join(evidence, 'native-worktree.log'), 'w');
 const child = spawn(executable, [workspace, `--user-data-dir=${profile}`, `--extensions-dir=${path.join(root, 'extensions')}`,
     `--extensionDevelopmentPath=${extensionRoot}`, `--extensionTestsPath=${path.join(extensionRoot, 'scripts/worktree-native-test-driver.cjs')}`,
     `--remote-debugging-port=${port}`, '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-telemetry'],
-{ env: { ...process.env, BGV_SWITCH_ROOT: root, BGV_LINK_RECEIPT_TEST: testLinkReceipt ? '1' : '', BGV_WORKTREE_USAGE_TEST: testUsage ? '1' : '', BGV_SCM_FOCUS_TRACE_TEST: testBackgroundPeers ? '1' : '', BGV_NATIVE_SINGLE: testSingleRepository ? '1' : '', BGV_EARLY_HANDOFF_TEST: testEarlyHandoff ? '1' : '', BGV_PREORDERED_API_TEST: testPreorderedApi ? '1' : '', BGV_HELD_ENTRY_TEST: testHeldEntry || testStagingProgress || testPendingHandoff ? '1' : '' }, stdio: ['ignore', log, log] });
+{ env: { ...process.env, BGV_SWITCH_ROOT: root, BGV_LINK_RECEIPT_TEST: testLinkReceipt ? '1' : '', BGV_WORKTREE_USAGE_TEST: testUsage ? '1' : '', BGV_SCM_FOCUS_TRACE_TEST: testBackgroundPeers ? '1' : '', BGV_NATIVE_SINGLE: testSingleRepository ? '1' : '', BGV_EARLY_HANDOFF_TEST: testEarlyHandoff ? '1' : '', BGV_PREORDERED_API_TEST: testPreorderedApi ? '1' : '', BGV_PRESENTATION_FOCUS_TEST: testInterruptedCollapse ? '1' : '', BGV_HELD_ENTRY_TEST: testHeldEntry || testStagingProgress || testPendingHandoff ? '1' : '' }, stdio: ['ignore', log, log] });
 let socket;
 let activationMonitor;
 let nextRequest = 0;
@@ -1524,6 +1525,54 @@ try {
             assert.equal(git(roots[1],'status','--porcelain=v1'),before);
             console.log(`PASS single-${kind}`);
         }
+    } else if (testInterruptedCollapse) {
+        const baseline = roots.map(repo => ({status:git(repo,'status','--porcelain=v1'),index:git(repo,'write-tree')}));
+        const focusCode = () => execFileSync('/usr/bin/osascript',['-l','JavaScript','-e',
+            `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${child.pid}).activateWithOptions(2);`]);
+        const link = repo => request('uri',{uri:`vscode://ethansk.better-git-vscode/open-worktree?path=${encodeURIComponent(roots[repo])}`});
+        const interrupted = async name => {
+            await expandStagedGroup();
+            // Preserve expanded child state inside a closed worktree, as native SCM does between links. — GPT-6.1 Sol
+            await request('command',{command:'workbench.scm.focus'});
+            await request('command',{command:'list.focusFirst'});
+            await request('command',{command:'list.focusDown',args:[1]});
+            await until(()=>evaluate(`document.querySelector('[role="tree"][aria-label="Source Control Management"] .monaco-list-row.focused')?.getAttribute('aria-label')`),
+                label=>label==='repo-1 Git','exact target header has native keyboard focus');
+            await key('ArrowLeft','ArrowLeft',37);
+            await until(()=>evaluate(rowsExpression),rows=>rows.find(r=>r.aria==='repo-1 Git')?.expanded==='false',
+                'native worktree header closed with its cached child expansion');
+            await request('interrupt-group-focus');
+            await link(1);
+            assert.equal((await request('state')).focused,false,'focus left at the armed group-focus boundary');
+            await capture(name);
+            assert.equal((await evaluate(rowsExpression)).find(r=>r.aria==='Staged Changes')?.expanded,'true',
+                'interrupted presentation leaves the staged group open');
+        };
+        await request('open',{repo:1}); await check(1,'shared-worktree-uninterrupted');
+        await interrupted('group-focus-interrupted');
+        focusCode();
+        await check(1,'return-without-input-finishes-fold');
+        await interrupted('group-focus-interrupted-before-editor-click');
+        const point = await evaluate(`(()=>{const nodes=[...document.querySelectorAll('.part.editor .monaco-editor .view-line')].filter(n=>n.getBoundingClientRect().width>0&&n.textContent.includes('modified'));const r=nodes.at(-1).getBoundingClientRect();return {x:r.x+32,y:r.y+8};})()`);
+        focusCode();
+        for (const type of ['mousePressed','mouseReleased']) {
+            await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
+        }
+        await until(()=>request('presentation-events'),r=>r.value.presentationEvents.some(e=>e.message.includes('ended: cursor-move')),
+            'actual editor click cancels the deferred tree presentation');
+        await request('settle-worktree');
+        await capture('editor-takeover-keeps-staged-open');
+        assert.equal((await evaluate(rowsExpression)).find(r=>r.aria==='Staged Changes')?.expanded,'true');
+        const afterClick=(await request('state')).trace;
+        await pause(700);
+        assert.deepEqual((await request('state')).trace,afterClick,'no late recollapse after manual takeover');
+        await link(1); await check(1,'new-explicit-link-finishes-fold');
+        await link(0); await check(0,'shared-worktree-switch-finishes-fold');
+        await link(1); await check(1,'shared-worktree-repeat-finishes-fold');
+        assert.deepEqual(roots.map(repo=>({status:git(repo,'status','--porcelain=v1'),index:git(repo,'write-tree')})),baseline,
+            'every shared worktree retains its exact Git index and working status');
+        fs.writeFileSync(path.join(evidence,'presentation-events.json'),JSON.stringify((await request('presentation-events')).value,null,2));
+        console.log('BETTER_GIT_INTERRUPTED_COLLAPSE_VERIFIED');
     } else if (testLinkBackground) {
         const jxa = code => execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit'); ${code}`], { encoding: 'utf8' });
         const focusCode = () => jxa(`$.NSRunningApplication.runningApplicationWithProcessIdentifier(${child.pid}).activateWithOptions(2);`);
@@ -1848,6 +1897,10 @@ try {
     }
     }
 } finally {
+    if(testInterruptedCollapse && fs.existsSync(path.join(root,'ready.json'))) {
+        const events=await request('presentation-events').catch(()=>undefined);
+        if(events) fs.writeFileSync(path.join(evidence,'presentation-events.json'),JSON.stringify(events.value,null,2));
+    }
     if(testHeldEntry && fs.existsSync(path.join(root,'held-input-events.json'))) {
         fs.copyFileSync(path.join(root,'held-input-events.json'),path.join(evidence,'held-input-events.json'));
     }

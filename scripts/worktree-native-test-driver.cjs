@@ -21,13 +21,16 @@ exports.run = async () => {
  const heldInputEvents = [];
  const heldInputFile = path.join(root, 'held-input-events.json');
  const recordHeldInput = process.env.BGV_HELD_ENTRY_TEST === '1';
+ const recordPresentation = process.env.BGV_PRESENTATION_FOCUS_TEST === '1';
+ const presentationEvents = [];
  if (recordHeldInput) fs.writeFileSync(heldInputFile, '[]');
  const createOutputChannel = vscode.window.createOutputChannel;
- if (process.env.BGV_WORKTREE_USAGE_TEST === '1' || recordHeldInput) vscode.window.createOutputChannel = (...args) => {
+ if (process.env.BGV_WORKTREE_USAGE_TEST === '1' || recordHeldInput || recordPresentation) vscode.window.createOutputChannel = (...args) => {
   const channel = createOutputChannel(...args);
   if (args[0] === 'Better Git') {
    const info = channel.info.bind(channel);
    channel.info = (message, ...rest) => {
+    if (recordPresentation && /^\[(worktree-link|scm-tree)\]/.test(message)) presentationEvents.push({at:Date.now(),message});
     if (message.startsWith('[worktree-usage] ')) usageEvents.push(JSON.parse(message.slice('[worktree-usage] '.length)));
     if (recordHeldInput && /^\[(mouse-hold|stage-flow)\]/.test(message)) {
      heldInputEvents.push({at:Date.now(),message});
@@ -45,10 +48,23 @@ exports.run = async () => {
  const originalExecuteCommand = vscode.commands.executeCommand;
  const groupFocusTimers = new Set();
  const scmFocusTrace = [];
+ let interruptNextGroupFocus = false;
+ const focusInterruptions = [];
  const recordScmFocus = process.env.BGV_SCM_FOCUS_TRACE_TEST === '1';
- if (groupFocusDelay > 0 || recordScmFocus) vscode.commands.executeCommand = (command, ...args) => {
+ if (groupFocusDelay > 0 || recordScmFocus || recordPresentation) vscode.commands.executeCommand = (command, ...args) => {
   if (recordScmFocus && (command.startsWith('list.') || command.startsWith('workbench.scm.'))) {
    scmFocusTrace.push({command,focused:vscode.window.state.focused});
+  }
+  if (interruptNextGroupFocus && command === 'workbench.scm.action.focusNextResourceGroup') {
+   interruptNextGroupFocus = false;
+   // Interrupt the real group-focus operation at the reported boundary, only in this disposable host. — GPT-6.1 Sol
+   return Promise.resolve(originalExecuteCommand(command,...args)).then(async result => {
+    await new Promise((resolve,reject) => cp.execFile('/usr/bin/osascript', ['-l','JavaScript','-e',
+     "ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.apple.finder').objectAtIndex(0).activateWithOptions(2);"],
+     {timeout:3000}, error => error ? reject(error) : resolve()));
+    focusInterruptions.push({at:Date.now(),command});
+    return result;
+   });
   }
   if (groupFocusDelay <= 0 || command !== 'workbench.scm.action.focusNextResourceGroup') return originalExecuteCommand(command,...args);
   const timer=setTimeout(()=>{groupFocusTimers.delete(timer);void originalExecuteCommand(command,...args);},groupFocusDelay);
@@ -123,6 +139,8 @@ exports.run = async () => {
      watchedTabs=[]; tabWatch?.dispose();
      tabWatch=vscode.window.tabGroups.onDidChangeTabs(()=>{const input=vscode.window.tabGroups.activeTabGroup.activeTab?.input; watchedTabs.push(String(input?.modified??input?.uri));});
     }
+    else if(request.action==='interrupt-group-focus') {interruptNextGroupFocus=true;}
+    else if(request.action==='presentation-events') value={presentationEvents,focusInterruptions};
     else if(request.action==='watched-tabs') {tabWatch?.dispose(); value=watchedTabs;}
     else if(request.action==='stage-settled') {await Promise.all(heldCommandPromises.splice(0)); await api.whenReviewNavigationSettled?.(); await api.whenStageTransactionsSettled(); await api.whenStageHistorySettled();}
     else if(request.action==='settle-navigation') {await api.whenReviewNavigationSettled();}
