@@ -5006,6 +5006,130 @@ suite('SCM change navigation E2E', () => {
                     await config.update('experimentalMouseHoldNavigateOnButtonDown', previous, vscode.ConfigurationTarget.Global);
                 }
             });
+            suite(`release-click ${source} ${direction}`, () => {
+            let previousClickMode: boolean | undefined;
+            setup(async () => {
+                const config = vscode.workspace.getConfiguration('better-git-vscode');
+                previousClickMode = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
+                await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+            });
+            teardown(async () => {
+                await vscode.workspace.getConfiguration('better-git-vscode').update(
+                    'experimentalMouseHoldNavigateOnButtonDown', previousClickMode, vscode.ConfigurationTarget.Global);
+            });
+            test(`untouched Eyes moves once and preserves stage history`, async () => {
+                for (const name of ['click_a.txt', 'click_b.txt', 'click_c.txt', 'click_saved.txt']) { write(name, name); }
+                await refreshUntil(() => ['click_a.txt', 'click_b.txt', 'click_c.txt', 'click_saved.txt'].every(isUntracked), 'release-click files');
+                await openPlainAt('click_saved.txt', 0);
+                await vscode.commands.executeCommand('better-git-vscode.stage-current-file');
+                const staged = git('write-tree');
+                await openPlainAt('click_b.txt', 0);
+                const hold = { source, direction, initialMode: 'changes' };
+                await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+                await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+                assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri('click_b.txt')), '👀');
+                for (const invalid of [undefined, null, {}, 'wand', 'keyboard', source === 'corsair' ? 'razer' : 'corsair']) {
+                    await vscode.commands.executeCommand('better-git-vscode.release-mouse-navigation-click', invalid);
+                }
+                await vscode.commands.executeCommand('better-git-vscode.release-mouse-navigation-click', source, 'extra');
+                assert.strictEqual(activeTabPath(), wsUri('click_b.txt').path, 'invalid input cannot consume the captured hold');
+                await Promise.all([
+                    vscode.commands.executeCommand('better-git-vscode.release-mouse-navigation-click', source),
+                    vscode.commands.executeCommand('better-git-vscode.release-mouse-navigation-click', source),
+                ]);
+                const destination = direction === 'next' ? 'click_c.txt' : 'click_a.txt';
+                assert.strictEqual(activeTabPath(), wsUri(destination).path, 'a duplicate release cannot advance twice');
+                assert.strictEqual(git('write-tree'), staged, 'untouched Eyes click never stages its preview');
+                await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+                await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', source);
+                await vscode.commands.executeCommand('better-git-vscode.release-mouse-navigation-click', source);
+                assert.strictEqual(activeTabPath(), wsUri(destination).path, 'late finish and the actual source-only F15 cleanup stay inert');
+                const other = source === 'corsair' ? 'razer' : 'corsair';
+                await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', { ...hold, source: other });
+                await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', other);
+                await vscode.commands.executeCommand('better-git-vscode.release-mouse-navigation-click', source);
+                assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(destination)), '👀', 'old other-source release cannot consume the new owner');
+                await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold', other);
+                await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+                assert.strictEqual(git('diff --cached --name-only'), '', 'the earlier saved stage remains exactly undoable');
+            });
+            test(`preserves a marked set and advances once`, async () => {
+                const names = ['click_marks_a.txt', 'click_marks_b.txt', 'click_marks_c.txt', 'click_marks_d.txt'];
+                for (const name of names) { write(name, name); }
+                await refreshUntil(() => names.every(isUntracked), 'release-click marked files');
+                const origin = direction === 'next' ? names[0] : names[3];
+                const endpoint = direction === 'next' ? names[1] : names[2];
+                const destination = direction === 'next' ? names[2] : names[1];
+                await openPlainAt(origin, 0);
+                const hold = { source, direction, initialMode: 'files' };
+                await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+                await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+                await vscode.commands.executeCommand('better-git-vscode.adjust-mouse-stage-selection', source, direction === 'next' ? 'down' : 'up');
+                assert.strictEqual(activeTabPath(), wsUri(endpoint).path);
+                assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(origin)), '💥💥');
+                await vscode.commands.executeCommand('better-git-vscode.release-mouse-navigation-click', source);
+                assert.strictEqual(git('diff --cached --name-only'), [origin, endpoint].sort().join('\n'), 'a populated receiver set cannot be silently cleared');
+                assert.strictEqual(activeTabPath(), wsUri(destination).path, 'the captured batch and click share one advance');
+                await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+                assert.strictEqual(git('diff --cached --name-only'), [origin, endpoint].sort().join('\n'));
+                await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+                assert.strictEqual(git('diff --cached --name-only'), '', 'one Undo restores the whole marked set');
+                assert.strictEqual(activeTabPath(), wsUri(endpoint).path);
+            });
+            test(`rapid distinct release clicks retain navigation order`, async () => {
+                const names = ['click_burst_a.txt', 'click_burst_b.txt', 'click_burst_c.txt', 'click_burst_d.txt', 'click_burst_e.txt'];
+                for (const name of names) { write(name, name); }
+                await refreshUntil(() => names.every(isUntracked), 'rapid release-click files');
+                await openPlainAt(direction === 'next' ? names[0] : names[4], 0);
+                const staged = git('write-tree');
+                const pending: Thenable<unknown>[] = [];
+                for (let i = 0; i < 3; i++) {
+                    pending.push(vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', { source, direction, initialMode: 'changes' }));
+                    pending.push(vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source));
+                    pending.push(vscode.commands.executeCommand('better-git-vscode.release-mouse-navigation-click', source));
+                }
+                await Promise.all(pending);
+                assert.strictEqual(activeTabPath(), wsUri(direction === 'next' ? names[3] : names[1]).path, 'three valid physical clicks each advance once');
+                assert.strictEqual(git('write-tree'), staged);
+            });
+            test(`modified-file click matches one ordinary change step`, async () => {
+                const name = 'committed/mod_a.txt';
+                const changed = fs.readFileSync(wsUri(name).fsPath, 'utf8').split('\n');
+                changed[4] = 'first edited hunk'; changed[24] = 'second edited hunk';
+                write(name, changed.join('\n'));
+                await refreshUntil(() => inWorkingTree(name, 5), 'release-click modified hunks');
+                await openWorkingDiffAt(name, 0);
+                await vscode.commands.executeCommand(direction === 'next' ? 'better-git-vscode.next-scm-change' : 'better-git-vscode.previous-scm-change', source);
+                const expectedPath = activeTabPath();
+                const expectedSelection = visibleEditorFor(wsUri(name))?.selection;
+                await openWorkingDiffAt(name, 0);
+                const staged = git('write-tree');
+                await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', { source, direction, initialMode: 'changes' });
+                await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+                await vscode.commands.executeCommand('better-git-vscode.release-mouse-navigation-click', source);
+                assert.strictEqual(activeTabPath(), expectedPath, 'Next/Previous retains ordinary within-file behavior');
+                assert.deepStrictEqual(visibleEditorFor(wsUri(name))?.selection, expectedSelection);
+                assert.strictEqual(git('write-tree'), staged);
+            });
+            test(`actual focus loss cannot navigate or stage`, async () => {
+                write('click_focus.txt', 'unreviewed');
+                await refreshUntil(() => isUntracked('click_focus.txt'), 'release-click focus file');
+                await openPlainAt('click_focus.txt', 0);
+                const hold = { source, direction, initialMode: 'changes' };
+                await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+                await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+                const staged = git('write-tree');
+                await switchAwayFromIsolatedTestWindow();
+                try {
+                    await vscode.commands.executeCommand('better-git-vscode.release-mouse-navigation-click', source);
+                    assert.strictEqual(git('write-tree'), staged);
+                    assert.strictEqual(activeTabPath(), wsUri('click_focus.txt').path);
+                } finally { await focusIsolatedTestWindow(); }
+                await vscode.commands.executeCommand('better-git-vscode.release-mouse-navigation-click', source);
+                assert.strictEqual(git('write-tree'), staged, 'returning focus cannot replay the released click');
+                assert.strictEqual(activeTabPath(), wsUri('click_focus.txt').path);
+            });
+            });
             test(`untouched immediate Eyes quick release stays unstaged for ${source} ${direction}`, async () => {
                 const config = vscode.workspace.getConfiguration('better-git-vscode');
                 const previous = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;

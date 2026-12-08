@@ -1111,11 +1111,10 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         "better-git-vscode.stage-before-mouse-navigation", stageMouseNavigationOrigin
     );
 
-    // Physical holds always capture their exact origin. The default release-only path leaves the editor still
-    // until button-up has already classified the duration. The former button-down navigation and exact readiness
-    // restoration remain available behind an off-by-default feature flag.
-    // Ethan replaced the temporary jump/back delay with this rule: short/long is known at button-up, so
-    // navigate/stage then. Keep the experiment saved but disabled; never add its delay to normal input.
+    // Physical holds capture their exact origin without navigating. Agentic Mouse chooses an untouched
+    // click or normal held-review finish on button-up; the receiver does not classify its duration.
+    // The former button-down navigation and exact readiness restoration remain behind the off-by-default
+    // experimental flag. Keep that variant separate; never add its old delay to normal input. — GPT-6.1 Sol
     const mouseHoldCommands = [
         vscode.commands.registerCommand("better-git-vscode.begin-mouse-navigation-hold", (args: unknown) => {
             if (!args || typeof args !== "object" || !("source" in args) || !("direction" in args)) {
@@ -1151,6 +1150,23 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             return Promise.all([finished, begun]).then(() => undefined);
         }),
         vscode.commands.registerCommand("better-git-vscode.finish-mouse-navigation-hold", (args: unknown) => stageMouseNavigationOrigin(args, true)),
+        vscode.commands.registerCommand("better-git-vscode.release-mouse-navigation-click", (...args: unknown[]) => {
+            // Ethan's "click on key up" has no timer: the sender classifies an untouched physical hold.
+            // Reuse the normal review handoff so a populated set still commits once, with one advance/Undo.
+            // An unbound release cancels its captured intent instead of acquiring a later worktree. — GPT-6.1 Sol
+            const [source] = args;
+            if (args.length !== 1 || (source !== "corsair" && source !== "razer") || !vscode.window.state.focused) { return; }
+            const request = mouseHoldRequests.get(source);
+            if (!request?.active || request !== latestMouseHoldRequest || request.releaseQueued
+                || request.shortReleasePending || request.navigateOnButtonDown) { return; }
+            if (request.awaitingView || request.hasPendingViewCapture) {
+                mouseDebug(`${mouseSourceLabel(source)} release click ended before review capture; no navigation or staging.`);
+                return cancelMouseNavigationHold(source);
+            }
+            lastNavDirection = request.direction;
+            mouseDebug(`${mouseSourceLabel(source)} ${mouseDirectionLabel(request.direction)} release click accepted.`);
+            return navigateAfterReview(request.direction, source);
+        }),
         vscode.commands.registerCommand("better-git-vscode.cancel-mouse-hold-and-undo", (...args: unknown[]) => {
             // Ethan's immediate Eyes starts ready on down. The sender classifies the deliberate second
             // adjacent press without a timer; readiness can no longer distinguish quick Undo from cancel.

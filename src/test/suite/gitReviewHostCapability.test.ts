@@ -7,6 +7,7 @@ import * as path from "path";
 import { randomUUID } from "crypto";
 import { CONTINUOUS_EYES_CLICK_CAPABILITY, CONTINUOUS_EYES_REVIEW_CAPABILITY } from "../../mouseEyesPlayback";
 import { ATOMIC_EYES_BEGIN_CAPABILITY, EXPLICIT_MOUSE_UNDO_CAPABILITY, EXPLICIT_MOUSE_CANCEL_CAPABILITY,
+    RELEASE_CLICK_NAVIGATION_CAPABILITY,
     createReviewHostCapability, parseProcessStartTimes, ReviewHostCapability } from "../../reviewHostCapability";
 
 suite("Review host capability", () => {
@@ -46,7 +47,7 @@ suite("Review host capability", () => {
             assert.strictEqual(receipt.hostPid, process.pid); assert.strictEqual(receipt.codePid, process.ppid);
             assert.deepStrictEqual(receipt.capabilities, [
                 ATOMIC_EYES_BEGIN_CAPABILITY, CONTINUOUS_EYES_REVIEW_CAPABILITY, CONTINUOUS_EYES_CLICK_CAPABILITY,
-                EXPLICIT_MOUSE_UNDO_CAPABILITY, EXPLICIT_MOUSE_CANCEL_CAPABILITY,
+                EXPLICIT_MOUSE_UNDO_CAPABILITY, EXPLICIT_MOUSE_CANCEL_CAPABILITY, RELEASE_CLICK_NAVIGATION_CAPABILITY,
             ]);
             assert.deepStrictEqual(Object.keys(receipt).sort(), ["schemaVersion", "extensionVersion", "capabilities", "activationId", "hostPid", "hostStartTime", "codePid", "codeStartTime"].sort());
             assert.strictEqual((await fs.stat(receiptPath)).mode & 0o777, 0o600);

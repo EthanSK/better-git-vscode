@@ -37,3 +37,13 @@ The additional `explicit-mouse-cancel-v1` capability registers `better-git-vscod
 
 
 A short F14 release is still pending navigation rather than an accepted Git transaction: an explicit cancel before its queued F15 action runs prevents that navigation. A FINISH already accepted into `releaseQueued` remains owned by its saved staging transaction and cannot be cancelled by this adapter.
+
+## Navigation click on physical release
+
+`release-click-navigation-v1` adds `better-git-vscode.release-mouse-navigation-click` on Control-Option-Command-F12 (Corsair) and Control-Option-F12 (Razer). It accepts exactly one physical source, using the active latest hold's captured direction. It refuses background, queued/short release, experimental button-down navigation, missing and other-source requests. It consumes a valid owner synchronously before a duplicate can enter.
+
+Agentic Mouse chooses this command only when the same captured physical hold has had no wheel, Play, selection, mode or cancel interaction. Duration is irrelevant: there is no click threshold, readiness timer or artificial delay. The sender must prove its captured Code/host/generation/session ownership through the existing all-host proof; the source-only keyboard command cannot independently distinguish two generations of the same mouse. Missing or mixed capability proof cannot enable this route.
+
+The adapter calls the existing ordinary navigation handoff, `navigateAfterReview`. An untouched modern Eyes preview stays unstaged and moves once. A populated receiver set still finishes through its captured batch/Undo transaction and shares that one advance, rather than being discarded. Ordinary interacted holds retain FINISH and release-to-stage. A release while the exact worktree is still loading or its view is waiting for capture cancels that accepted intent without navigation, stage or Undo, so later readiness cannot revive it. Normal queued clicks in an already-bound view retain their order.
+
+Legacy F14/F15 and the user's Razer F15 override remain unchanged. Neither chained Cancel+Next nor FINISH+Next is used. Existing native H Chat navigation continues to use its separate supported navigation owners; this physical-release adapter does not fabricate a mouse hold for another caller.

@@ -32,6 +32,7 @@ const testStatusSort = process.argv.includes('--selected-status-sort');
 const testClickedReview = testSelectedStart || testNameSort || testToolbarSort || testTreeSort || testStatusSort;
 const testHeldClick = process.argv.includes('--held-click');
 const testHeldEntry = process.argv.includes('--held-entry');
+const testReleaseClick = process.argv.includes('--release-click');
 const testStagingProgress = process.argv.includes('--staging-progress');
 const testPendingHandoff = process.argv.includes('--pending-handoff');
 const testMergeLink = process.argv.includes('--merge-link');
@@ -105,7 +106,7 @@ fs.writeFileSync(workspace, JSON.stringify({ folders: (testSingleRepository ? [r
     // binding while still reporting hardware key code 7 to the release monitor.
     ...(testStagedGroupGuard ? { 'better-git-vscode.revealStagedInSourceControl': true } : {}), // legacy profile
     'better-git-vscode.dvorakMode': testKeyboardRepeat || testPendingHandoff,
-    'better-git-vscode.debugLogging': testLookahead || testUsage || testKeyboardRepeat || testHeldEntry || testStagingProgress || testPendingHandoff || process.env.BGV_NATIVE_DEBUG === '1',
+    'better-git-vscode.debugLogging': testLookahead || testUsage || testKeyboardRepeat || testHeldEntry || testReleaseClick || testStagingProgress || testPendingHandoff || process.env.BGV_NATIVE_DEBUG === '1',
 } }));
 const profile = path.join(root, 'profile');
 fs.mkdirSync(path.join(profile, 'User'), { recursive: true });
@@ -124,7 +125,7 @@ const log = fs.openSync(path.join(evidence, 'native-worktree.log'), 'w');
 const child = spawn(executable, [workspace, `--user-data-dir=${profile}`, `--extensions-dir=${path.join(root, 'extensions')}`,
     `--extensionDevelopmentPath=${extensionRoot}`, `--extensionTestsPath=${path.join(extensionRoot, 'scripts/worktree-native-test-driver.cjs')}`,
     `--remote-debugging-port=${port}`, '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-telemetry'],
-{ env: { ...process.env, BGV_SWITCH_ROOT: root, BGV_LINK_RECEIPT_TEST: testLinkReceipt ? '1' : '', BGV_WORKTREE_USAGE_TEST: testUsage ? '1' : '', BGV_SCM_FOCUS_TRACE_TEST: testBackgroundPeers ? '1' : '', BGV_NATIVE_SINGLE: testSingleRepository ? '1' : '', BGV_EARLY_HANDOFF_TEST: testEarlyHandoff ? '1' : '', BGV_PREORDERED_API_TEST: testPreorderedApi ? '1' : '', BGV_PRESENTATION_FOCUS_TEST: testInterruptedCollapse ? '1' : '', BGV_HELD_ENTRY_TEST: testHeldEntry || testStagingProgress || testPendingHandoff ? '1' : '' }, stdio: ['ignore', log, log] });
+{ env: { ...process.env, BGV_SWITCH_ROOT: root, BGV_LINK_RECEIPT_TEST: testLinkReceipt ? '1' : '', BGV_WORKTREE_USAGE_TEST: testUsage ? '1' : '', BGV_SCM_FOCUS_TRACE_TEST: testBackgroundPeers ? '1' : '', BGV_NATIVE_SINGLE: testSingleRepository ? '1' : '', BGV_EARLY_HANDOFF_TEST: testEarlyHandoff ? '1' : '', BGV_PREORDERED_API_TEST: testPreorderedApi ? '1' : '', BGV_PRESENTATION_FOCUS_TEST: testInterruptedCollapse ? '1' : '', BGV_HELD_ENTRY_TEST: testHeldEntry || testReleaseClick || testStagingProgress || testPendingHandoff ? '1' : '' }, stdio: ['ignore', log, log] });
 let socket;
 let activationMonitor;
 let nextRequest = 0;
@@ -257,7 +258,43 @@ try {
         }
         await until(() => request('state'), state => state.focused, 'native window focus');
     }
-    if (testStagingProgress || testPendingHandoff) {
+    if (testReleaseClick) {
+        for (const file of ['click_a.txt', 'click_b.txt', 'click_c.txt']) {
+            fs.writeFileSync(path.join(roots[1], file), 'unreviewed');
+        }
+        await request('refresh', {repo: 1});
+        const baseline = roots.map(repo => git(repo, 'status', '--porcelain=v1'));
+        const checks = [];
+        for (const source of ['corsair', 'razer']) for (const direction of ['next', 'previous']) {
+            await request('open', {repo: 0}); await request('open', {repo: 1});
+            await request('settle-worktree');
+            await request('plain', {repo: 1, file: 'click_b.txt'});
+            await key('F' + (direction === 'next' ? 13 : 17), 'F' + (direction === 'next' ? 13 : 17),
+                direction === 'next' ? 124 : 128, source === 'corsair' ? 14 : 3);
+            await key('F20', 'F20', 131, source === 'corsair' ? 7 : 12);
+            await until(() => request('badge', {repo: 1, file: 'click_b.txt'}), r => r.value === '👀', 'release-click starts in actual Eyes');
+            await key('F12', 'F12', 123, source === 'corsair' ? 3 : 7);
+            await request('stage-settled');
+            assert.equal((await request('badge', {repo: 1, file: 'click_b.txt'})).value, '👀', 'wrong source cannot consume this release');
+            await key('F12', 'F12', 123, source === 'corsair' ? 7 : 3);
+            await key('F12', 'F12', 123, source === 'corsair' ? 7 : 3);
+            await request('stage-settled');
+            const destination = direction === 'next' ? 'click_c.txt' : 'click_a.txt';
+            assert.equal((await request('state')).activeTabResource, path.join(roots[1], destination), 'actual F12 binding moves once');
+            await key('F' + (direction === 'next' ? 18 : 19), 'F' + (direction === 'next' ? 18 : 19),
+                direction === 'next' ? 129 : 130, source === 'corsair' ? 6 : 12);
+            await key('F15', 'F15', 126, source === 'corsair' ? 7 : 12);
+            await request('stage-settled');
+            assert.equal((await request('state')).activeTabResource, path.join(roots[1], destination), 'late FINISH and real Razer F15 override stay inert');
+            assert.deepEqual(roots.map(repo => git(repo, 'status', '--porcelain=v1')), baseline, 'all fixture indexes and working files are unchanged');
+            const rows = await evaluate(rowsExpression);
+            assert.equal(rows.find(r => r.aria === 'Staged Changes')?.expanded, 'false');
+            await capture(`release-click-${source}-${direction}`);
+            checks.push({source, direction, destination, indexAndWorkingStateUnchanged: true, stagedCollapsed: true});
+        }
+        fs.writeFileSync(path.join(evidence, 'release-click-checks.json'), JSON.stringify({checks, physicalInput: false}, null, 2));
+        console.log('BETTER_GIT_RELEASE_CLICK_NATIVE_VERIFIED checks=4 sources=2 directions=2 index=unchanged');
+    } else if (testStagingProgress || testPendingHandoff) {
         const baseline = roots.map(repo => git(repo, 'status', '--porcelain=v1'));
         const key = async (number, modifiers = 0) => {
             const event = {key:'F'+number,code:'F'+number,windowsVirtualKeyCode:111+number,modifiers};
@@ -1896,12 +1933,18 @@ try {
     console.log(`BETTER_GIT_NATIVE_WORKTREE_VERIFIED evidence=${evidence}`);
     }
     }
+} catch (error) {
+    if (testReleaseClick && fs.existsSync(path.join(root, 'ready.json'))) {
+        fs.writeFileSync(path.join(evidence, 'release-click-failed-state.json'), JSON.stringify(await request('state').catch(() => ({unavailable: true})), null, 2));
+        await capture('release-click-failed').catch(() => {});
+    }
+    throw error;
 } finally {
     if(testInterruptedCollapse && fs.existsSync(path.join(root,'ready.json'))) {
         const events=await request('presentation-events').catch(()=>undefined);
         if(events) fs.writeFileSync(path.join(evidence,'presentation-events.json'),JSON.stringify(events.value,null,2));
     }
-    if(testHeldEntry && fs.existsSync(path.join(root,'held-input-events.json'))) {
+    if((testHeldEntry || testReleaseClick) && fs.existsSync(path.join(root,'held-input-events.json'))) {
         fs.copyFileSync(path.join(root,'held-input-events.json'),path.join(evidence,'held-input-events.json'));
     }
     if (fs.existsSync(path.join(root, 'ready.json'))) { await request('stop').catch(() => {}); }

@@ -13,6 +13,7 @@ const processProbeRetryDelaysMs = [250, 1000] as const;
 export const ATOMIC_EYES_BEGIN_CAPABILITY = "atomic-default-eyes-begin-v2";
 export const EXPLICIT_MOUSE_UNDO_CAPABILITY = "explicit-mouse-undo-v1";
 export const EXPLICIT_MOUSE_CANCEL_CAPABILITY = "explicit-mouse-cancel-v1";
+export const RELEASE_CLICK_NAVIGATION_CAPABILITY = "release-click-navigation-v1";
 export interface ReviewHostCapability {
     schemaVersion: 1;
     extensionVersion: string;
@@ -125,7 +126,7 @@ export const createReviewHostCapability = (options: {
         const receipt: ReviewHostCapability = {
             schemaVersion: 1, extensionVersion: options.extensionVersion,
             capabilities: [ATOMIC_EYES_BEGIN_CAPABILITY, CONTINUOUS_EYES_REVIEW_CAPABILITY, CONTINUOUS_EYES_CLICK_CAPABILITY,
-                EXPLICIT_MOUSE_UNDO_CAPABILITY, EXPLICIT_MOUSE_CANCEL_CAPABILITY],
+                EXPLICIT_MOUSE_UNDO_CAPABILITY, EXPLICIT_MOUSE_CANCEL_CAPABILITY, RELEASE_CLICK_NAVIGATION_CAPABILITY],
             activationId, hostPid, hostStartTime, codePid, codeStartTime,
         };
         await fs.mkdir(options.directory, { recursive: true, mode: 0o700 });

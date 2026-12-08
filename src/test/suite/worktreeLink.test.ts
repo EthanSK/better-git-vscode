@@ -528,7 +528,7 @@ suite('Worktree link E2E', () => {
                     });
                 }
             }
-            for (const releaseKind of ['short', 'long']) {
+            for (const releaseKind of ['short', 'long', 'release-click']) {
                 test(`${source} ${direction} released ${releaseKind} before worktree loading finishes never arms or stages later`, async () => {
                     await resetTarget();
                     const old = vscode.Uri.file(path.join(root, 'review.txt'));
@@ -558,6 +558,8 @@ suite('Worktree link E2E', () => {
                         if (releaseKind === 'long') { await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source); }
                         if (releaseKind === 'long') {
                             await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold);
+                        } else if (releaseKind === 'release-click') {
+                            await vscode.commands.executeCommand('better-git-vscode.release-mouse-navigation-click', source);
                         } else {
                             await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-navigation-hold', source);
                             await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', { source, terminal: true });
@@ -586,7 +588,7 @@ suite('Worktree link E2E', () => {
     }
     for (const source of ['corsair', 'razer']) {
         for (const direction of ['next', 'previous']) {
-            for (const ending of ['long', 'short', 'cancel', 'ready-during-binding']) {
+            for (const ending of ['long', 'short', 'cancel', 'ready-during-binding', 'release-click']) {
                 test(`${source} ${direction} ${ending} while the ready worktree is waiting for hold capture`, async () => {
                     await resetTarget();
                     const old = vscode.Uri.file(path.join(root, 'review.txt'));
@@ -655,6 +657,10 @@ suite('Worktree link E2E', () => {
                         if (ending === 'cancel') {
                             action = command('better-git-vscode.undo-last-stage-and-advance', source);
                             await traceReached('cancel input received.'); // F20 already arrived: cancel only.
+                        }
+                        if (ending === 'release-click') {
+                            action = command('better-git-vscode.release-mouse-navigation-click', source);
+                            await traceReached('cancel input received.');
                         }
                         if (ending === 'ready-during-binding') { await command('better-git-vscode.stage-hold-ready', source); }
                         releaseNavigation();
