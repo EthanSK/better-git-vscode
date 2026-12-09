@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.8.0
+
+- Click Next or Previous to move one change on release, with no timer or artificial delay. Requires the matching Agentic Mouse update.
+
 ## 1.7.2
 
 - Keep the pending marked set when Shift+Next/Previous stages the current file. Stage the set and current file together with one Undo.
