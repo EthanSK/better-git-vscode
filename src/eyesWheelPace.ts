@@ -34,9 +34,10 @@ export type EyesPlayPaceResult =
 
 // Bounded pacing rules, chosen conservatively. Every miss falls back to today's default Play pace.
 // — Claude Opus 5.5
-// A click must follow the last pre-click detent within this time. Long enough to stop rolling and press the
-// same wheel; shorter than the 750 ms Play lease, so the click's own freshness stays the outer limit.
-export const EYES_PLAY_PACE_FRESH_MS = 600;
+// No human-pause limit: Ethan (2026-12-11) needs "a few seconds" between scrolling and the wheel click, and
+// the pace belongs to the hold just as Agentic Mouse keeps its direction. The 750 ms Play lease still bounds
+// only the click packet's own delivery, never this pause. The previous 600 ms window removed that forgiveness.
+// — Claude Opus 5.5
 // Detents further apart than this are separate deliberate presses, not one continuous scroll.
 export const EYES_PLAY_PACE_MAX_GAP_MS = 500;
 // One display frame: a measured cadence never asks for two steps inside the same 60 Hz frame.
@@ -61,9 +62,11 @@ export const recordEyesWheelSample = (
     return next;
 };
 
-// Estimate the pace for a click at physical time `clickAt`. The physical wheel may still be scrolling when
-// the click is processed: later detents stay in the ledger for the next click, but cannot decide this
-// click's pace. They can still anchor timing because they were real steps. — Claude Opus 5.5
+// Estimate the pace for a click at physical time `clickAt`, however long after this hold's latest scroll.
+// The physical wheel may still be scrolling when the click is processed: later detents stay in the ledger
+// for the next click, but cannot decide this click's pace. They can still anchor timing because they were
+// real steps. After a long pause the anchor is far in the past, so the first step starts at once.
+// — Claude Opus 5.5
 export const estimateEyesPlayPace = (
     ledger: readonly EyesWheelSample[] | undefined, direction: EyesWheelDirection, clickAt: number,
 ): EyesPlayPaceResult => {
@@ -71,7 +74,6 @@ export const estimateEyesPlayPace = (
     const prior = all.filter(sample => sample.at <= clickAt);
     const last = prior[prior.length - 1];
     if (!last) { return { reason: "no wheel before the click" }; }
-    if (clickAt - last.at > EYES_PLAY_PACE_FRESH_MS) { return { reason: "wheel paused" }; }
     if (last.direction !== direction) { return { reason: "wheel went the other way" }; }
     let first = prior.length - 1;
     while (first > 0 && prior[first - 1].direction === direction

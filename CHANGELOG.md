@@ -1,5 +1,10 @@
 # Change Log
 
+## 1.8.1
+
+- Keep the last scrolling speed while the same Next/Previous button stays held, so there is time to click the middle mouse button for Play.
+- Keep Play running when a slow file open delays messages that Agentic Mouse already sent. Release still stops playback and stages the marked set.
+
 ## 1.8.0
 
 - Click Next or Previous to move one change on release, with no timer or artificial delay. Requires the matching Agentic Mouse update.

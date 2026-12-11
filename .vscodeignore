@@ -11,7 +11,8 @@ src/test/**
 src/**/*.ts
 src/icon.svg
 src/icon@256.png
-*.vsix
+**/*.vsix
+proof/**
 package-lock.json
 pnpm-lock.yaml
 tsconfig.json
@@ -21,5 +22,6 @@ twoday-juletre.webp
 dist/*.map
 src/native/**
 
-# Keep build/test logs out of the published extension. Found and fixed by GPT-6.1 Sol.
-*.log
+# Keep build/test logs out at every depth, including Fleet's proof directory.
+# Found and fixed by GPT-6.1 Sol.
+**/*.log

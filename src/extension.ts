@@ -2107,14 +2107,26 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         if (!request?.stageReadyRequested || !request.active || request.releaseQueued) { return undefined; }
         observeNavigationTab();
         const generation = changeNavigationGeneration;
-        const isCurrent = () => request === latestMouseHoldRequest && request.active && !request.releaseQueued
-            && stagePreviewMode?.request === request && vscode.window.state.focused && !openingReviewRoot
-            && (queuedNavigationOperations !== 0 || stageHoldSelections.get(source)?.request === request)
-            && generation === changeNavigationGeneration;
+        // The first failed ownership condition, or undefined while this exact hold still owns Play. Ownership
+        // is unchanged; the stop log now names why Play ended while the button may still be held, including
+        // the navigation reset reason. — Claude Opus 5.5
+        const endDetail = (): string | undefined =>
+            request !== latestMouseHoldRequest ? "a newer hold owns review"
+            : !request.active ? "hold no longer active"
+            : request.releaseQueued ? "release queued"
+            : stagePreviewMode?.request !== request ? "Eyes mode off"
+            : !vscode.window.state.focused ? "VS Code not focused"
+            : openingReviewRoot ? "worktree opening"
+            : queuedNavigationOperations === 0 && stageHoldSelections.get(source)?.request !== request
+                ? "review selection replaced"
+            : generation !== changeNavigationGeneration ? `navigation reset: ${lastNavigationInvalidation}`
+            : undefined;
+        const isCurrent = () => endDetail() === undefined;
         return {
             hold: request,
             startedAt: request.startedAtMs,
             isCurrent,
+            endDetail,
             // Read this hold's just-delivered wheel pace when a fresh click arrives. — Claude Opus 5.5
             pace: (direction: "next" | "previous", clickAt: number) =>
                 estimateEyesPlayPace(request.eyesWheelSamples, direction, clickAt),

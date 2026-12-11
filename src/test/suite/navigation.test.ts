@@ -4481,12 +4481,16 @@ suite('SCM change navigation E2E', () => {
 		const config = vscode.workspace.getConfiguration('better-git-vscode');
 		const extensions = vscode.workspace.getConfiguration('extensions');
 		const previousHandlers = extensions.inspect<string[]>('confirmedUriHandlerExtensionIds')?.globalValue;
+		const previousLogging = config.inspect<boolean>('debugLogging')?.globalValue;
 		await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+		await config.update('debugLogging', true, vscode.ConfigurationTarget.Global);
 		await extensions.update('confirmedUriHandlerExtensionIds', ['ethansk.better-git-vscode'], vscode.ConfigurationTarget.Global);
 		try {
 			await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold',
 				{ source, direction: 'next', initialMode: 'changes' });
 			await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+			assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(file)), '👀', 'the real hold is ready before Play input');
+			extensionApi.clearMouseDebugTrace();
 			await sleep(4);
 			await deliverMouseUri('mouse-stage-preview-play/next', source,
 				`source=${source}&id=6c258aba-a74a-4fd4-8753-c0fd847ff213&atMs=${Date.now()}`);
@@ -4497,14 +4501,18 @@ suite('SCM change navigation E2E', () => {
 			assert.strictEqual(editor.selection.active.line, released);
 			assert.strictEqual(activeTabPath(), wsUri(file).path);
 			assert.strictEqual(git('diff --cached --name-only'), '');
+		} catch (error) {
+			console.error('Eyes Play native-URI release trace:', extensionApi.getMouseDebugTrace());
+			throw error;
 		} finally {
 			await vscode.commands.executeCommand('better-git-vscode.stage-hold-clear', source);
 			await config.update('experimentalMouseHoldNavigateOnButtonDown', true, vscode.ConfigurationTarget.Global);
 			await extensions.update('confirmedUriHandlerExtensionIds', previousHandlers, vscode.ConfigurationTarget.Global);
+			await config.update('debugLogging', previousLogging, vscode.ConfigurationTarget.Global);
 		}
 	});
 
-	test('Eyes Play carries a recent wheel pace into the real editor and uses precise steps after a pause', async () => {
+	test('Eyes Play carries the wheel pace into the real editor, including a click seconds after scrolling', async () => {
 		const source = 'corsair';
 		const file = 'eyes_play_wheel_pace.txt';
 		write(file, lines(1600, 'Eyes Play wheel pace'));
@@ -4546,9 +4554,11 @@ suite('SCM change navigation E2E', () => {
 			const preciseStep = vscode.workspace.getConfiguration('better-git-vscode').get('newFileNavLineJump', 5);
 			const fastStep = await firstPlayMovement(fastId, Math.min(Date.now(), lastWheelAt + 1));
 			assert.ok(fastStep > preciseStep, `recent fast wheel should keep paging: ${fastStep} vs ${preciseStep}`);
-			await sleep(950);
-			assert.strictEqual(await firstPlayMovement(pausedId, Date.now()), preciseStep,
-				'a later middle click still plays at the precise default');
+			// Ethan (2026-12-11) needs "a few seconds" between scrolling and the wheel click; the former 600 ms
+			// window dropped this click to the precise default. — Claude Opus 5.5
+			await sleep(2500);
+			const pausedStep = await firstPlayMovement(pausedId, Date.now());
+			assert.ok(pausedStep > preciseStep, `a click seconds later keeps the same hold's fast pace: ${pausedStep} vs ${preciseStep}`);
 			await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', { source, direction: 'next' });
 			assert.strictEqual(git('diff --cached --name-only'), '', 'Play and release leave the unfinished file unstaged');
 		} finally {

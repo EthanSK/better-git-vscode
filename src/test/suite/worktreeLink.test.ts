@@ -492,7 +492,8 @@ suite('Worktree link E2E', () => {
                             assert.strictEqual(runGit(root, 'diff', '--cached', '--name-only'), '');
                             assert.strictEqual(runGit(target, 'diff', '--cached', '--name-only'), '');
                             if (hasWheelProbe) {
-                                assert.ok(Date.now() - lastIgnoredWheelAt < 600, 'pace fixture must reach the actual fresh-wheel window');
+                                // Play pace has no pause window any more (2026-12-11), so elapsed time cannot
+                                // explain a default pace here; only the cleared loading ledger can. — Claude Opus 5.5
                                 api.clearMouseDebugTrace();
                                 const id = randomUUID();
                                 const wall = Date.now();

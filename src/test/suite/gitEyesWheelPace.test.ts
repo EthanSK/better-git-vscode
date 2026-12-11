@@ -3,7 +3,7 @@
 import * as assert from "assert";
 import { setTimeout as wait } from "timers/promises";
 import {
-    EYES_PLAY_PACE_FRESH_MS, EYES_PLAY_PACE_MAX_GAP_MS, EYES_PLAY_PACE_MIN_INTERVAL_MS, EyesPlayPaceResult,
+    EYES_PLAY_PACE_MAX_GAP_MS, EYES_PLAY_PACE_MIN_INTERVAL_MS, EyesPlayPaceResult,
     EyesWheelSample, estimateEyesPlayPace, recordEyesWheelSample,
 } from "../../eyesWheelPace";
 import { MouseEyesPlayback, parseMouseEyesPlaybackUri } from "../../mouseEyesPlayback";
@@ -30,14 +30,22 @@ suite("Eyes wheel pace for Play", () => {
             { pace: { intervalMs: 90, fast: true, samples: 2, anchorAt: undefined } });
     });
 
-    test("no fresh reliable matching pace falls back to the default", () => {
+    test("a pause of seconds before the click keeps this hold's scroll pace", () => {
+        // Ethan (2026-12-11): "I should have like a few seconds to do it." The former 600 ms window dropped
+        // every one of these clicks to the default pace. — Claude Opus 5.5
+        const burst = [sample(1000, false, 7), sample(1090, true), sample(1180, true)];
+        for (const pause of [601, 2_000, 5_000, 60_000]) {
+            assert.deepStrictEqual(estimateEyesPlayPace(burst, "next", 1180 + pause),
+                { pace: { intervalMs: 90, fast: true, samples: 3, anchorAt: 7 } }, `${pause} ms pause`);
+        }
+    });
+
+    test("no reliable matching pace falls back to the default", () => {
         const burst = [sample(1000), sample(1090, true), sample(1180, true)];
         const reason = (ledger: EyesWheelSample[] | undefined, direction: "next" | "previous", at: number) =>
             estimateEyesPlayPace(ledger, direction, at).reason;
         assert.strictEqual(reason(undefined, "next", 1181), "no wheel before the click");
         assert.strictEqual(reason([sample(1180)], "next", 1181), "too few wheel steps", "single detent");
-        assert.strictEqual(reason(burst, "next", 1180 + EYES_PLAY_PACE_FRESH_MS + 1), "wheel paused");
-        assert.ok(estimateEyesPlayPace(burst, "next", 1180 + EYES_PLAY_PACE_FRESH_MS).pace, "the freshness bound is inclusive");
         assert.strictEqual(reason(burst, "previous", 1181), "wheel went the other way");
         const reversed = [sample(1000), sample(1090), sample(1180, false, undefined, "previous"), sample(1270)];
         assert.strictEqual(reason(reversed, "next", 1271), "too few wheel steps", "a reversal starts a new sequence");
@@ -93,7 +101,7 @@ suite("Eyes Play follows the latched wheel pace", () => {
             const click = parseMouseEyesPlaybackUri(route + "next", `source=corsair&id=${ids[0]}&atMs=${wall}`)!;
             playback.receive(click, () => ({
                 hold: {}, startedAt: wall - 1, isCurrent: () => true,
-                pace: () => ({ reason: "wheel paused" }),
+                pace: () => ({ reason: "no wheel before the click" }),
                 step: async () => { steps++; return false; },
             }));
             assert.strictEqual(steps, 1);
@@ -153,7 +161,7 @@ suite("Eyes Play follows the latched wheel pace", () => {
 
     test("a fresh click retunes a waiting loop at once, while renewals never retune it", async () => {
         const f = fixture([{ pace: { intervalMs: 400, fast: false, samples: 3 } },
-            { pace: { intervalMs: 60, fast: true, samples: 3 } }, { reason: "wheel paused" }]);
+            { pace: { intervalMs: 60, fast: true, samples: 3 } }, { reason: "wheel went the other way" }]);
         try {
             f.send("next");
             f.clock.now = 10;
@@ -181,8 +189,48 @@ suite("Eyes Play follows the latched wheel pace", () => {
                 "Eyes play continued: razer next.",
                 "Eyes play pace: every 60 ms, fast steps from 3 wheel steps.",
                 "Eyes play continued: razer previous.",
-                "Eyes play pace: default, wheel paused.",
+                "Eyes play pace: default, wheel went the other way.",
             ]);
         } finally { f.playback.stop("fixture ended"); f.finish(); }
     });
+
+    // The real ledger, estimator and Play loop, as bindEyesPlayback wires them; only the VS Code step and the
+    // timer are test doubles, so the next step's delay is exact. — Claude Opus 5.5
+    for (const source of ["corsair", "razer"] as const) {
+        for (const direction of ["next", "previous"] as const) {
+            test(`a click seconds after scrolling starts at once at that scroll's pace (${source} ${direction})`, async () => {
+                const clock = { now: 0 };
+                let pending: { callback: () => void; ms: number } | undefined;
+                const timers = { set: (callback: () => void, ms: number) => (pending = { callback, ms }),
+                    clear: (handle: unknown) => { if (handle === pending) { pending = undefined; } } };
+                const delay = () => pending?.ms;
+                const seen: string[] = [], log: string[] = [];
+                let finish: (edge: boolean) => void = () => undefined;
+                const holdStartedAt = wall - 10_000;
+                let ledger: EyesWheelSample[] | undefined;
+                // A fast 100 ms scroll that last moved the review 4.5 s before the click.
+                for (const detent of [{ at: wall - 4_700, direction, fast: false, movedAt: wall - 4_700 },
+                    { at: wall - 4_600, direction, fast: true }, { at: wall - 4_500, direction, fast: true, movedAt: wall - 4_500 }]) {
+                    ledger = recordEyesWheelSample(ledger, detent, holdStartedAt);
+                }
+                const playback = new MouseEyesPlayback(line => log.push(line), () => wall + clock.now, () => clock.now, timers);
+                const bind = () => ({ hold: {}, startedAt: holdStartedAt, isCurrent: () => true,
+                    pace: (travel: "next" | "previous", clickAt: number) => estimateEyesPlayPace(ledger, travel, clickAt),
+                    step: (travel: string, _stillPlaying: () => boolean, fast: boolean) => {
+                        seen.push(`${travel}:${fast ? "fast" : "precise"}`);
+                        return new Promise<boolean>(resolve => { finish = resolve; });
+                    },
+                });
+                try {
+                    playback.receive(parseMouseEyesPlaybackUri(route + direction, `source=${source}&id=${ids[0]}&atMs=${wall}`)!, bind);
+                    assert.deepStrictEqual(seen, [`${direction}:fast`], "no wait after the pause, and the scroll's fast step");
+                    assert.ok(log.includes("Eyes play pace: every 100 ms, fast steps from 3 wheel steps."), log.join(" | "));
+                    clock.now = 30;
+                    finish(false);
+                    await wait(0);
+                    assert.strictEqual(delay(), 70, "the next step keeps the 100 ms start-to-start cadence, not 50 ms after completion");
+                } finally { playback.stop("fixture ended"); finish(false); }
+            });
+        }
+    }
 });
