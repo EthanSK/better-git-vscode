@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.8.2
+
+- Restore the existing Magic Wand mode-change protocol so switching Review Changes and Stage Files keeps the pending selection. Switching never stages; release still stages the selection with one Undo.
+
 ## 1.8.1
 
 - Keep the last scrolling speed while the same Next/Previous button stays held, so there is time to click the middle mouse button for Play.

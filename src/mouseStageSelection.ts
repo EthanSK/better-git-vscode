@@ -1,7 +1,7 @@
 // One immutable pending stage set for mouse, wand and keyboard review; Git changes only when its owner finishes.
 // History guard: Ethan corrected "stage while scrolling" to ADD TO THE SET (2026-10-02), never Git add on
 // each ratchet. His subsequent reverse-removal and eyes-preview decisions apply to this SAME set in both
-// modes. The 2026-11-03 terminal approval is the narrow exception to excluding an unfinished eyes preview.
+// modes. A terminal review step or the wand's explicit mode switch confirms the current preview.
 export interface MouseStageSelection<T> {
     readonly items: readonly T[];
     readonly cursorIndex: number;
@@ -48,10 +48,23 @@ export const moveMouseStageSelection = <T>(
 ): MouseStageSelection<T> => moveToMouseStageItem(selection, selection.cursorIndex,
     Math.max(0, Math.min(selection.items.length - 1, selection.cursorIndex + delta)));
 
-// Ethan: an extra review step past the last/first file means "I've finished this file". It becomes explosion,
-// not an endlessly excluded eyes preview. This one value owns both the badge and release membership.
+// Ethan: an extra terminal step or the wand's mode switch confirms this file. Keep one approval marker
+// for both its explosion badge and release membership; ordinary navigation clears it. — GPT-6.1 Sol
 export const mouseStagePreviewIndex = <T>(selection: MouseStageSelection<T>): number | undefined =>
     selection.reviewedEndpoint?.index === selection.cursorIndex ? undefined : selection.cursorIndex;
+
+// Restore the established same-transaction mode confirmation without the old parallel preview flag.
+// A manually opened member adds only itself; it never invents a range through unvisited files. — GPT-6.1 Sol
+export const includeCurrentMouseStageItem = <T>(
+    selection: MouseStageSelection<T>, currentIndex = selection.cursorIndex
+): MouseStageSelection<T> | undefined => {
+    if (!Number.isInteger(currentIndex) || currentIndex < 0 || currentIndex >= selection.items.length) {
+        return undefined;
+    }
+    return { ...selection, cursorIndex: currentIndex,
+        selectedIndices: [...new Set([...selection.selectedIndices, currentIndex])],
+        reviewedEndpoint: { index: currentIndex, direction: selection.initialDirection } };
+};
 
 export const selectedMouseStageItems = <T>(
     selection: MouseStageSelection<T>, excludeCurrent = false
