@@ -106,7 +106,10 @@ export class MouseEyesPlayback {
             // window was late. A gap of a whole lease, an old ID or a retired ID still cannot revive Play, and the
             // new deadline is never later than 750 ms after Agentic Mouse sent this renewal. — Claude Opus 5.5
             const run = this.active;
-            if (run?.key === key && this.continues(run, packet.at)) {
+            // Another click's renewal cannot time out this hold ahead of its own queued input.
+            // Found and fixed by GPT-6.3 Astra.
+            if (run?.key !== key) { return; }
+            if (this.continues(run, packet.at)) {
                 run.lastPacketAt = packet.at;
                 run.expiresAt = now + remaining;
             }
@@ -272,6 +275,9 @@ export class MouseEyesPlayback {
         // An expiry recheck can finish while the original file load is still in flight.
         // Its completion remains the only owner of the next step. — GPT-6.1 Sol
         if (run.stepping) { return; }
+        // A wheel can request this lease check before a deliberately slow step is due.
+        // Keep its original timing basis. Found and fixed by GPT-6.3 Astra.
+        if (inputRead && this.dueAt(run) > this.now()) { this.schedule(run); return; }
         run.stepping = true;
         run.lastStepAt = this.now();
         try {

@@ -301,6 +301,45 @@ suite("Mouse Eyes Play across a stalled window", () => {
         }
     }
 
+    for (const source of ["corsair", "razer"] as const) {
+        test(`an unrelated renewal cannot end a stalled Play before its own renewals arrive (${source})`, async () => {
+            const f = fixture(source);
+            try {
+                f.send("next");
+                await f.finish();
+                f.clock.now = 1_300;
+                f.fire();
+                f.send("renew", wall0 + 1_200, 1);
+                for (const sentAt of renewEvery250(10_250, 11_250)) { f.send("renew", sentAt); }
+                f.fire();
+                assert.deepStrictEqual(f.stopped(), []);
+                assert.deepStrictEqual(f.seen, ["next", "next"]);
+            } finally { f.playback.stop("fixture ended"); await f.finish(); }
+        });
+
+        test(`a speed adjustment before queued renewals still respects slow Play pacing (${source})`, async () => {
+            const f = fixture(source, { paced: true });
+            try {
+                f.send("next");
+                for (let at = 1; at <= 8; at++) {
+                    f.clock.now = at;
+                    f.playback.adjustSpeed(source, f.hold, "previous", wall0 + at);
+                }
+                await f.finish();
+                assert.strictEqual(f.delay(), 992, "the next step is due at 1000 ms");
+                f.clock.now = 800;
+                f.playback.adjustSpeed(source, f.hold, "previous", wall0 + 800);
+                for (const sentAt of renewEvery250(10_250, 10_750)) { f.send("renew", sentAt); }
+                f.fire();
+                assert.deepStrictEqual(f.seen, ["next"], "checking the hold cannot advance the file early");
+                assert.strictEqual(f.delay(), 200);
+                f.clock.now = 1_000;
+                f.fire();
+                assert.deepStrictEqual(f.seen, ["next", "next"]);
+            } finally { f.playback.stop("fixture ended"); await f.finish(); }
+        });
+    }
+
     test("an ordinary slow load keeps Play while renewals arrive on time", async () => {
         const f = fixture("razer");
         try {

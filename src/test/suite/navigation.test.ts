@@ -3971,6 +3971,104 @@ suite('SCM change navigation E2E', () => {
         }
     }
 
+    for (const outcome of ['finish', 'cancel', 'silence', 'heartbeat', 'gap', 'blur'] as const) {
+        test(`wand slow open with ${outcome} distinguishes delivered input from a lost hold`, async () => {
+            const config = vscode.workspace.getConfiguration('better-git-vscode');
+            const previous = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
+            await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+            const command = vscode.commands.executeCommand;
+            const names = ['slow_a.txt', 'slow_b.txt', 'slow_c.txt'];
+            const id = randomUUID();
+            const send = (phase: string, seq: number, mode = 'changes') => extensionApi.sampleReviewUri!(vscode.Uri.parse(
+                `vscode://ethansk.better-git-vscode/wand-review/${phase}?version=1&id=${id}&seq=${seq}&direction=next&mode=${mode}`));
+            let unblock!: () => void, entered!: () => void;
+            const opening = new Promise<void>(resolve => { entered = resolve; });
+            const gate = new Promise<void>(resolve => { unblock = resolve; });
+            const pending: Promise<void>[] = [];
+            try {
+                for (const name of names) { write(name, name); }
+                await refreshUntil(() => names.every(isUntracked), 'slow Wand files');
+                await openPlainAt(names[0], 0); await focusIsolatedTestWindow();
+                await send('begin', 1);
+                vscode.commands.executeCommand = async function <T>(commandId: string, ...args: unknown[]): Promise<T> {
+                    if (commandId === 'git.openChange' && args[0] instanceof vscode.Uri && args[0].path === wsUri(names[1]).path) {
+                        entered(); await gate;
+                    }
+                    return command<T>(commandId, ...args);
+                };
+                pending.push(send('step', 2));
+                await opening;
+                const started = performance.now();
+                if (outcome === 'heartbeat') {
+                    await poll(() => performance.now() - started > 1500, 'mid-load renewal');
+                    pending.push(send('heartbeat', 3));
+                } else if (outcome === 'gap') {
+                    pending.push(send('mode', 4, 'files'), send('finish', 5, 'files'));
+                } else if (outcome !== 'silence') {
+                    pending.push(send('heartbeat', 3), send('mode', 4, 'files'),
+                        send(outcome === 'blur' ? 'finish' : outcome, 5, 'files'));
+                }
+                if (outcome === 'blur') {
+                    await switchAwayFromIsolatedTestWindow();
+                    await focusIsolatedTestWindow();
+                } else {
+                    // Hold only the disposable Git open across the existing 3 s watchdog and one 500 ms tick.
+                    await poll(() => performance.now() - started > 3500, 'one full Wand watchdog interval');
+                }
+                assert.strictEqual(git('diff --cached --name-only'), '', 'nothing stages during the open');
+                unblock(); await Promise.all(pending);
+                if (outcome === 'silence') { await send('finish', 3); }
+                if (outcome === 'gap') { await send('heartbeat', 3); }
+                if (outcome === 'heartbeat') { await send('finish', 4); }
+                const expected = outcome === 'finish' ? names.slice(0, 2).join('\n') : outcome === 'heartbeat' ? names[0] : '';
+                assert.strictEqual(git('diff --cached --name-only'), expected, 'only an ordered release can confirm the set');
+                if (expected) {
+                    await command('better-git-vscode.undo-last-stage-and-advance');
+                    assert.strictEqual(git('diff --cached --name-only'), '', 'one Undo restores the whole set');
+                }
+            } finally {
+                unblock(); await Promise.allSettled(pending);
+                vscode.commands.executeCommand = command;
+                await config.update('experimentalMouseHoldNavigateOnButtonDown', previous, vscode.ConfigurationTarget.Global);
+            }
+        });
+    }
+
+    for (const source of ['corsair', 'razer'] as const) {
+        test(`wand late cancel cannot pull ${source} back to the abandoned preview`, async () => {
+            const config = vscode.workspace.getConfiguration('better-git-vscode');
+            const previous = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
+            await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+            try {
+                const names = ['owner_a.txt', 'owner_b.txt', 'owner_c.txt'];
+                for (const name of names) { write(name, name); }
+                await refreshUntil(() => names.every(isUntracked), 'handoff files');
+                await openPlainAt(names[0], 0); await focusIsolatedTestWindow();
+                const id = randomUUID();
+                const send = (phase: string, seq: number) => extensionApi.sampleReviewUri!(vscode.Uri.parse(
+                    `vscode://ethansk.better-git-vscode/wand-review/${phase}?version=1&id=${id}&seq=${seq}&direction=next&mode=changes`));
+                await send('begin', 1); await send('step', 2);
+                assert.strictEqual(activeTabPath(), wsUri(names[1]).path);
+                const args = { source, direction: 'next', initialMode: 'changes' };
+                await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', args);
+                await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+                await send('cancel', 3);
+                assert.strictEqual(activeTabPath(), wsUri(names[1]).path, 'the mouse still owns the visible file');
+                assert.strictEqual(extensionApi.getReviewDecorationBadge(wsUri(names[1])), '👀');
+                await vscode.commands.executeCommand('better-git-vscode.navigate-mouse-stage-preview', source, 'next');
+                await send('finish', 4);
+                assert.strictEqual(git('diff --cached --name-only'), '', 'Wand handoff never stages');
+                await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', args);
+                assert.strictEqual(git('diff --cached --name-only'), names[1]);
+                await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+                assert.strictEqual(git('diff --cached --name-only'), '');
+            } finally {
+                await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold', source);
+                await config.update('experimentalMouseHoldNavigateOnButtonDown', previous, vscode.ConfigurationTarget.Global);
+            }
+        });
+    }
+
     test('wand mode transition waits for sequence gaps and ignores duplicate packets', async () => {
         const ext = vscode.workspace.getConfiguration('extensions');
         const previous = ext.inspect<string[]>('confirmedUriHandlerExtensionIds')?.globalValue;

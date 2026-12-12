@@ -1,5 +1,10 @@
 # Change Log
 
+## 1.8.3
+
+- Keep an ordered Wand release through a slow file open. Cancelling an old Wand review no longer pulls either mouse back to the previous file.
+- Keep Play at the chosen speed after a stall and ignore renewals from other clicks.
+
 ## 1.8.2
 
 - Restore the existing Magic Wand mode-change protocol so switching Review Changes and Stage Files keeps the pending selection. Switching never stages; release still stages the selection with one Undo.
