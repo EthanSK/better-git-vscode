@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import * as fs from "fs/promises";
+import { FSWatcher, watch } from "fs";
 import * as path from "path";
 
 interface WindowRegistration {
@@ -20,6 +21,7 @@ export class DiffViewDisplaySession {
     private readonly overridePath: string;
     private registering: Promise<void> | undefined;
     private disposed = false;
+    private watcher?: FSWatcher;
 
     constructor(private readonly directory: string) {
         this.registrationPath = path.join(directory, this.name);
@@ -34,6 +36,22 @@ export class DiffViewDisplaySession {
             throw error;
         });
         await this.registering;
+    }
+
+    // A window closing can release the writer or the manual choice without changing
+    // the screens. Observe registration changes before reading state. — GPT-6.3 Astra
+    watchWindows(changed: () => void, report: (error: unknown) => void): void {
+        if (this.watcher || this.disposed) { return; }
+        try {
+            const watcher = this.watcher = watch(this.directory, { persistent: false }, (_, name) => {
+                if (!name || windowNamePattern.test(name)) { changed(); }
+            });
+            watcher.on("error", error => {
+                watcher.close();
+                this.watcher = undefined;
+                report(error);
+            });
+        } catch (error) { report(error); }
     }
 
     async focus(): Promise<void> {
@@ -75,6 +93,7 @@ export class DiffViewDisplaySession {
 
     async dispose(): Promise<void> {
         this.disposed = true;
+        this.watcher?.close();
         await this.registering?.catch(() => undefined);
         await fs.rm(this.registrationPath, { recursive: true, force: true });
     }

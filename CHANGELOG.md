@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.8.4
+
+- On macOS, Better Git now uses display-change notifications for diff layout and zoom. This removes the script that started every five seconds while display switching was enabled.
+
 ## 1.8.3
 
 - Keep an ordered Wand release through a slow file open. Cancelling an old Wand review no longer pulls either mouse back to the previous file.

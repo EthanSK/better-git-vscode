@@ -3,7 +3,13 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
-import { probeDisplays } from "../../diffViewDisplay";
+import { execFileSync } from "child_process";
+import { parseDisplays } from "../../macDisplayMonitor";
+
+function probeDisplays() {
+    const binary = path.resolve(__dirname, "../../../dist/display-monitor");
+    return parseDisplays(execFileSync(binary, [], { input: "", encoding: "utf8", timeout: 5000 }).trim().split("\n")[0]);
+}
 
 async function waitForSetting(name: string, expected: boolean): Promise<void> {
     const deadline = Date.now() + 10000;
@@ -25,7 +31,7 @@ async function waitForZoom(expected: number): Promise<void> {
 
 suite("Display-aware diff view E2E", () => {
     test("updates on connected, disconnected and disabled target without an active diff", async () => {
-        const display = (await probeDisplays()).find((candidate) => !candidate.builtIn);
+        const display = probeDisplays().find((candidate) => !candidate.builtIn);
         assert.ok(display, "Mini must have an external display");
         const betterGit = vscode.workspace.getConfiguration("better-git-vscode");
         const diff = vscode.workspace.getConfiguration("diffEditor");
@@ -58,7 +64,7 @@ suite("Display-aware diff view E2E", () => {
     });
 
     test("switches zoom with the selected display, but preserves manual zoom until the next change", async () => {
-        const display = (await probeDisplays()).find((candidate) => !candidate.builtIn);
+        const display = probeDisplays().find((candidate) => !candidate.builtIn);
         assert.ok(display, "Mini must have an external display");
         const betterGit = vscode.workspace.getConfiguration("better-git-vscode");
         const window = vscode.workspace.getConfiguration("window");
@@ -86,7 +92,7 @@ suite("Display-aware diff view E2E", () => {
             await window.update("zoomLevel", -1, vscode.ConfigurationTarget.Global);
             await new Promise((resolve) => setTimeout(resolve, 5500));
             assert.strictEqual(vscode.workspace.getConfiguration("window").get<number>("zoomLevel"), -1,
-                "manual zoom must survive the next display check");
+                "manual zoom must survive idle time");
 
             await betterGit.update("inlineDiffOnDisplay", display, vscode.ConfigurationTarget.Global);
             await waitForZoom(1);
@@ -108,8 +114,8 @@ suite("Display-aware diff view E2E", () => {
     });
 
     for (const mode of ["sideBySide", "inline"] as const) {
-        test(`keeps a native ${mode} choice through polling, another diff and a display change`, async () => {
-            const display = (await probeDisplays()).find((candidate) => !candidate.builtIn);
+        test(`keeps a native ${mode} choice while idle, another diff and a display change`, async () => {
+            const display = probeDisplays().find((candidate) => !candidate.builtIn);
             assert.ok(display, "Mini must have an external display");
             const absent = { uuid: "00000000-0000-0000-0000-000000000000", width: 1, height: 1 };
             const config = vscode.workspace.getConfiguration();
@@ -144,7 +150,7 @@ suite("Display-aware diff view E2E", () => {
                 await vscode.commands.executeCommand(`diffEditor.setViewMode.${mode}`);
                 await assertLayout();
                 await openDiff("second");
-                await new Promise(resolve => setTimeout(resolve, 5500)); // Cross a real five-second reconciliation.
+                await new Promise(resolve => setTimeout(resolve, 5500)); // Cross the old polling interval. — GPT-6.3 Astra
                 await assertLayout();
 
                 await update("better-git-vscode.inlineDiffOnDisplay", sideBySide ? absent : display);

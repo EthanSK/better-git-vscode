@@ -35,6 +35,23 @@ suite("Display layout session", () => {
         }
     });
 
+    test("closing the writer wakes another window without a display poll", async () => {
+        const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bgv-layout-watch-"));
+        const writer = new DiffViewDisplaySession(directory);
+        const next = new DiffViewDisplaySession(directory);
+        try {
+            await writer.join(true);
+            await next.join(false);
+            const changed = new Promise<void>((resolve, reject) => next.watchWindows(resolve, reject));
+            await writer.dispose();
+            await changed;
+            assert.strictEqual((await next.state()).writer, true);
+        } finally {
+            await Promise.all([writer.dispose(), next.dispose()]);
+            await fs.rm(directory, { recursive: true, force: true });
+        }
+    });
+
     test("writer handoff preserves the manual choice while its window stays open", async () => {
         const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bgv-layout-session-"));
         const primary = new DiffViewDisplaySession(directory);

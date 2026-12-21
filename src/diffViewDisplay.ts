@@ -1,41 +1,9 @@
-import { execFile } from "child_process";
+import { MacDisplayMonitor } from "./macDisplayMonitor";
 import * as path from "path";
 import * as vscode from "vscode";
-import { MacDisplay, matchDisplay, parseDisplayTarget } from "./gitDiffViewDisplayMatch";
+import { matchDisplay, parseDisplayTarget } from "./gitDiffViewDisplayMatch";
 import { parseDisplayZoomLevels } from "./displayZoomLevels";
 import { DiffViewDisplaySession } from "./diffViewDisplaySession";
-
-// A fresh, short-lived probe sees hot-plug changes even when the extension host stays open.
-// It never reads window titles, screen content, or the frontmost application.
-const displayProbe = `ObjC.import("AppKit"); ObjC.import("CoreGraphics");
-const screens=$.NSScreen.screens; const out=[];
-for(let i=0;i<screens.count;i++){
-  const s=screens.objectAtIndex(i);
-  const id=ObjC.deepUnwrap(s.deviceDescription).NSScreenNumber;
-  const ref=$.CGDisplayCreateUUIDFromDisplayID(id);
-  const uuid=ref ? ObjC.unwrap(ObjC.castRefToObject($.CFUUIDCreateString(null,ref))) : "";
-  const f=s.frame;
-  out.push({uuid,width:f.size.width,height:f.size.height,builtIn:$.CGDisplayIsBuiltin(id)!==0});
-}
-JSON.stringify(out);`;
-
-export function probeDisplays(): Promise<MacDisplay[]> {
-    return new Promise((resolve, reject) => {
-        execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", displayProbe],
-            { timeout: 1500, maxBuffer: 16 * 1024 }, (error, stdout) => {
-                if (error) { reject(error); return; }
-                try {
-                    const result: unknown = JSON.parse(stdout);
-                    if (!Array.isArray(result) || !result.every((display) =>
-                        display && typeof display.uuid === "string" && typeof display.builtIn === "boolean"
-                        && Number.isFinite(display.width) && Number.isFinite(display.height))) {
-                        throw new Error("Unexpected display probe result");
-                    }
-                    resolve(result as MacDisplay[]);
-                } catch (parseError) { reject(parseError); }
-            });
-    });
-}
 
 const layoutKeys = ["useInlineViewWhenSpaceIsLimited", "renderSideBySide"] as const;
 type LayoutKey = typeof layoutKeys[number];
@@ -51,11 +19,14 @@ export function registerDiffViewDisplay(context: vscode.ExtensionContext, log: (
     // Desktop VS Code can present its local profile storage as vscode-userdata. Use the
     // filesystem path as the stage history does, including in isolated Extension Hosts.
     const session = new DiffViewDisplaySession(path.join(context.globalStorageUri.fsPath, "display-layout"));
+    const monitor = new MacDisplayMonitor(context.asAbsolutePath("dist/display-monitor"),
+        () => { void refresh(); }, error => report(error));
     let disposed = false;
     let running = false;
     let pending = false;
     let lastZoomState: string | undefined;
     let isLayoutWriter = false;
+    let takingOverZoom = false;
     let manualRevision = 0;
     let manualChoice: Promise<void> | undefined;
     let layoutObservation: Record<LayoutKey, boolean | undefined> = {
@@ -111,6 +82,8 @@ export function registerDiffViewDisplay(context: vscode.ExtensionContext, log: (
                 const target = parseDisplayTarget(vscode.workspace.getConfiguration("better-git-vscode")
                     .get<unknown>("inlineDiffOnDisplay"));
                 if (!target) {
+                    monitor.dispose();
+                    takingOverZoom = false;
                     lastZoomState = undefined;
                     const wasWriter = isLayoutWriter;
                     isLayoutWriter = false;
@@ -126,7 +99,10 @@ export function registerDiffViewDisplay(context: vscode.ExtensionContext, log: (
                 try {
                     // Capture before I/O: a manual choice can arrive and be fully recorded while the display probe runs.
                     const layoutRevision = manualRevision;
-                    const layout = await session.join(vscode.window.state.focused).then(() => session.state()).catch(error => {
+                    const layout = await session.join(vscode.window.state.focused).then(() => {
+                        session.watchWindows(() => { void refresh(); }, report);
+                        return session.state();
+                    }).catch(error => {
                         report(error);
                         return { writer: false, manual: false };
                     });
@@ -135,14 +111,26 @@ export function registerDiffViewDisplay(context: vscode.ExtensionContext, log: (
                         for (const key of layoutKeys) { layoutObservation[key] = readLayoutSetting(key)?.globalValue; }
                     }
                     isLayoutWriter = layout.writer;
-                    if ((!layout.writer || layout.manual || manualChoice) && !parseDisplayZoomLevels(
+                    // Both settings are global. Only the profile writer needs a native connection,
+                    // even when every open window uses display-aware zoom. — GPT-6.3 Astra
+                    if (!layout.writer) {
+                        monitor.dispose();
+                        // Another window already applied the profile zoom. Closing that window
+                        // must not undo a subsequent manual zoom. — GPT-6.3 Astra
+                        takingOverZoom = true;
+                        continue;
+                    }
+                    if ((layout.manual || manualChoice) && !parseDisplayZoomLevels(
                         vscode.workspace.getConfiguration("better-git-vscode").get<unknown>("zoomLevelOnDisplay")
                     )) {
                         lastZoomState = undefined;
+                        takingOverZoom = false;
                         continue;
                     }
-                    const connected = matchDisplay(target, await probeDisplays());
-                    if (disposed || connected === undefined) { continue; }
+                    const displays = monitor.current();
+                    if (!displays) { continue; }
+                    const connected = matchDisplay(target, displays);
+                    if (connected === undefined) { continue; }
                     const currentTarget = parseDisplayTarget(vscode.workspace.getConfiguration("better-git-vscode")
                         .get<unknown>("inlineDiffOnDisplay"));
                     if (!currentTarget || currentTarget.uuid !== target.uuid
@@ -162,10 +150,14 @@ export function registerDiffViewDisplay(context: vscode.ExtensionContext, log: (
                     if (disposed) { continue; }
                     const levels = parseDisplayZoomLevels(vscode.workspace.getConfiguration("better-git-vscode")
                         .get<unknown>("zoomLevelOnDisplay"));
-                    if (!levels) { lastZoomState = undefined; continue; }
+                    if (!levels) { lastZoomState = undefined; takingOverZoom = false; continue; }
                     const zoomState = `${target.uuid}:${target.width}x${target.height}:${levels.connected}:${levels.disconnected}:${connected}`;
                     // Apply on startup, display transition or preference change. A manual zoom change
                     // during the same display state remains Ethan's until the next transition.
+                    if (takingOverZoom) {
+                        lastZoomState = zoomState;
+                        takingOverZoom = false;
+                    }
                     if (zoomState !== lastZoomState) {
                         const desiredZoom = connected ? levels.connected : levels.disconnected;
                         const window = vscode.workspace.getConfiguration("window");
@@ -180,11 +172,10 @@ export function registerDiffViewDisplay(context: vscode.ExtensionContext, log: (
         } finally { running = false; }
     };
 
-    const interval = setInterval(() => { void refresh(); }, 5000);
     context.subscriptions.push(
         { dispose: () => {
             disposed = true;
-            clearInterval(interval);
+            monitor.dispose();
             void session.dispose().catch(report);
         } },
         vscode.workspace.onDidChangeConfiguration((event) => {
