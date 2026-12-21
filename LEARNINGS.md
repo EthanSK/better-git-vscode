@@ -1,3 +1,11 @@
+## 2026-12-21 — Native display notifications (1.8.4)
+
+Every eligible five-second layout check used to start a new AppKit client, even with the same display attached. In controlled runs, repeated display queries often increased WindowServer's Mach port count after the helpers exited. Counts also fell during some idle periods. That is a reason to remove the repeated launches, not proof of a permanent leak or sole attribution for a WindowServer exit.
+
+Use one bundled display-monitor process for the profile writer. It reports logical screen dimensions, display IDs and built-in status on startup, AppKit screen changes and wake. Focus and preferences use its latest snapshot. Keep watching the profile's window registrations separately so closing the writer or the owner of a manual layout can release that choice without a display event. The native helper must exit on parent pipe EOF, and no polling fallback should relaunch it while idle.
+
+The release passed 333 non-GUI tests and all four display-aware real-editor tests. The latter change the configured display target. They cover layout, zoom and manual overrides, without physically connecting a monitor. The native listener separately handled simulated screen and wake events, with no periodic output and a successful EOF exit. One multi-window installation needed Restart Extensions in each existing window. Verify live host receipts separately. A successful CLI install can also preserve an older pin. The extension's own Auto Update checkbox cleared that pin without changing global update preferences.
+
 ## 2026-12-12 — Keep delivered Wand release and Play timing through slow opens (1.8.3)
 
 In 1.8.2 a Wand step blocked in `git.openChange` for over 3.5 seconds prevented the ordered handler from noticing a heartbeat, mode change and release that had already arrived. The timeout discarded both marked files. Timestamp accepted input at arrival, then execute in the existing order. A complete sequence to finish can outlast the three-second watchdog. A gap, missing release, blur or cancel must never gain that privilege. Do not turn this into a longer timeout. Preserve the 1.8.2 same-selection mode transition and the single existing release and Undo transaction. Retire an abandoned Wand preview when the mouse takes over so a late cancel cannot pull either mouse back to the previous file.
