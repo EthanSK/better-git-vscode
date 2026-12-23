@@ -1,4 +1,5 @@
 // Read immutable index snapshots/paths and restore exact Undo receipts without changing working files.
+import { fileURLToPath } from "url";
 import { execFile } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
@@ -15,7 +16,7 @@ export interface IndexSnapshot {
     indexTree: string;
 }
 
-export type RestoreResult = "undone" | "head-changed" | "index-changed";
+export type RestoreResult = "undone" | "head-changed" | "index-changed" | "mixed-stage";
 
 export const sameHead = (left: Pick<IndexSnapshot, "headTree" | "headCommit">,
     right: Pick<IndexSnapshot, "headTree" | "headCommit">): boolean =>
@@ -74,11 +75,29 @@ export const readStageTransactionPaths = async (
     return stdout.split("\0").filter(Boolean);
 };
 
+// Staging a batch may leave some requested files unchanged. Check the
+// actual delta, including deletions and names with literal Git metacharacters.
+export const stagePathScope = async (
+    receipt: Pick<StoredStageTransaction, "repoRoot" | "beforeIndexTree" | "afterIndexTree" | "uri" | "uris">
+): Promise<"requested" | "unrelated" | "mixed"> => {
+    const uris = receipt.uris ?? (receipt.uri ? [receipt.uri] : []);
+    const expected = new Set(uris.map(uri => path.relative(receipt.repoRoot, fileURLToPath(uri)).split(path.sep).join("/")));
+    const changed = await readStageTransactionPaths(receipt);
+    if (!changed.some(name => expected.has(name))) { return "unrelated"; }
+    return changed.every(name => expected.has(name)) ? "requested" : "mixed";
+};
+
 // Own Git's actual index.lock before checking or replacing the index. Work on a
 // private copy because git write-tree/read-tree would otherwise contend with our
 // lock. The final rename is the normal atomic Git index installation protocol.
 export const restoreStageTransaction = async (receipt: StoredStageTransaction): Promise<RestoreResult> => {
     const root = receipt.repoRoot;
+    // An outside write can still land between preparation and notification.
+    // Check immutable paths before taking Git's lock, including older saved
+    // receipts. Never restore another file by accident. Found and fixed by GPT-6.3 Astra.
+    if (receipt.kind === "betterGitStage" && await stagePathScope(receipt) !== "requested") {
+        return "mixed-stage";
+    }
     const indexPath = path.resolve(root, await git(root, ["rev-parse", "--git-path", "index"]));
     const lockPath = `${indexPath}.lock`;
     return runWithTransientGitIndexRetry(async () => {

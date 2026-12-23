@@ -29,7 +29,7 @@ import { StageTransactionStore, StageUndoView, StoredStageTransaction } from "./
 import { StageTransactionObserver } from "./stageTransactionObserver";
 import { stageWithDeferredReceipt } from "./stageTransactionExecution";
 import { StageTransactionHistoryLog } from "./stageTransactionHistoryLog";
-import { readIndexSnapshot, readStageTransactionPaths, restoreStageTransaction } from "./gitStageUndo";
+import { IndexSnapshot, readIndexSnapshot, readStageTransactionPaths, restoreStageTransaction } from "./gitStageUndo";
 import { extractFileDiffSection } from "./gitDiffSection";
 import { isTransientGitIndexLockError, runWithTransientGitIndexRetry } from "./gitIndexRetry";
 import {
@@ -563,17 +563,18 @@ const stageBatchThroughExtension = async (
     const observer = stageTransactionObserver;
     let receiptState: "queued" | "unavailable" | undefined;
     if (repoRoot && observer) {
+        let prepared: IndexSnapshot;
         receiptState = await stageWithDeferredReceipt({
             prepareUndo: async () => {
                 trace("preparing Undo snapshot");
-                await observer.prepare(repoRoot);
+                prepared = await observer.prepareStage(repoRoot);
                 trace("Undo snapshot ready");
             },
             stage,
             saveUndo: async () => {
                 trace("saving Undo receipt");
                 await observer.observe(repoRoot, {
-                    kind: "betterGitStage",
+                    kind: "betterGitStage", prepared,
                     uri: uris[0].toString(),
                     uris: uris.map(uri => uri.toString()),
                     view,
@@ -609,6 +610,12 @@ const undoLastStageTransaction = async (): Promise<void> => {
     if (result.status === "head-changed") {
         vscode.window.showWarningMessage(
             "Better Git: HEAD changed after the saved stage, so that repository's undo history was discarded without changing your index."
+        );
+        return;
+    }
+    if (result.status === "mixed-stage") {
+        void vscode.window.showWarningMessage(
+            "Better Git: Undo would affect other files. Nothing was unstaged. Review Staged Changes and unstage the files you want manually."
         );
         return;
     }

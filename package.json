@@ -2,7 +2,7 @@
   "name": "better-git-vscode",
   "displayName": "Better Git VS Code",
   "description": "Fast, keyboard-driven Git change review in VS Code.",
-  "version": "1.8.4",
+  "version": "1.9.0",
   "icon": "src/icon.png",
   "engines": {
     "vscode": "^1.83.0"
@@ -163,13 +163,8 @@
       {
         "command": "better-git-vscode.generate-commit-message-with-ai",
         "category": "Better Git",
-        "title": "Generate Commit Message with AI",
+        "title": "Generate Commit Message with Codex",
         "icon": "$(sparkle)"
-      },
-      {
-        "command": "better-git-vscode.change-commit-message-ai-provider",
-        "category": "Better Git",
-        "title": "Change Commit Message AI Provider"
       }
     ],
     "menus": {
@@ -280,11 +275,6 @@
           "type": "string",
           "default": "codex",
           "description": "The Codex CLI executable used for commit-message generation. The CLI must already be signed in. Use an absolute path if codex is not available on VS Code's PATH."
-        },
-        "better-git-vscode.claudeExecutablePath": {
-          "type": "string",
-          "default": "claude",
-          "description": "The Claude Code CLI executable used for commit-message generation. The CLI must already be signed in. Use an absolute path if claude is not available on VS Code's PATH."
         },
         "better-git-vscode.currentFileBadge": {
           "type": "string",

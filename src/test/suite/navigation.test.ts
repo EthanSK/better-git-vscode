@@ -278,27 +278,6 @@ suite('SCM change navigation E2E', () => {
 
 	const nextChange = () => vscode.commands.executeCommand('better-git-vscode.next-scm-change');
 	const previousChange = () => vscode.commands.executeCommand('better-git-vscode.previous-scm-change');
-	const chooseCommitMessageProvider = async (provider: 'codex' | 'claude') => {
-		let settled = false;
-		const providerCommand = Promise
-			.resolve(vscode.commands.executeCommand('better-git-vscode.change-commit-message-ai-provider'))
-			.finally(() => {
-				settled = true;
-			});
-		const deadline = Date.now() + 15_000;
-		while (!settled && Date.now() < deadline) {
-			await sleep(100);
-			if (provider === 'claude') {
-				await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext');
-			}
-			await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
-		}
-		if (!settled) {
-			await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
-			throw new Error(`Timed out choosing the ${provider} commit-message provider`);
-		}
-		await providerCommand;
-	};
 
 	// Wait until the active tab shows `rel` — the standard "navigation advanced to file X" assertion.
 	const expectActiveTab = (rel: string) =>
@@ -430,7 +409,7 @@ suite('SCM change navigation E2E', () => {
 		assert.ok(contributedCommands.some(({ command }) => command === copyWorktreeNameCommand));
 		assert.ok(contributedCommands.some(({ command }) => command === addWorktreeCommand));
 		assert.ok(contributedCommands.some(({ command }) => command === generateCommitMessageCommand));
-		assert.ok(contributedCommands.some(({ command }) => command === changeProviderCommand));
+		assert.ok(!contributedCommands.some(({ command }) => command === changeProviderCommand));
 
 		assert.deepStrictEqual(
 			menus['scm/resourceState/context'].find(({ command }) => command === openIndexCommand),
@@ -512,15 +491,15 @@ suite('SCM change navigation E2E', () => {
 		assert.strictEqual(
 			extension.packageJSON.contributes.configuration.properties['better-git-vscode.commitMessageProvider'],
 			undefined,
-			'provider selection must use extension global state so a hot update cannot leave its setting unregistered'
+			'there is no provider picker'
 		);
 		assert.strictEqual(
 			extension.packageJSON.contributes.configuration.properties['better-git-vscode.codexExecutablePath'].default,
 			'codex'
 		);
 		assert.strictEqual(
-			extension.packageJSON.contributes.configuration.properties['better-git-vscode.claudeExecutablePath'].default,
-			'claude'
+			extension.packageJSON.contributes.configuration.properties['better-git-vscode.claudeExecutablePath'],
+			undefined
 		);
 
 		const registeredCommands = await vscode.commands.getCommands(true);
@@ -528,7 +507,7 @@ suite('SCM change navigation E2E', () => {
 		assert.ok(registeredCommands.includes(copyWorktreeNameCommand), 'copy command must be registered at runtime');
 		assert.ok(registeredCommands.includes(addWorktreeCommand), 'add-worktree command must be registered at runtime');
 		assert.ok(registeredCommands.includes(generateCommitMessageCommand), 'AI commit-message command must be registered');
-		assert.ok(registeredCommands.includes(changeProviderCommand), 'Change-provider command must be registered');
+		assert.ok(!registeredCommands.includes(changeProviderCommand), 'The provider picker has been removed');
 
 		const originalClipboard = await vscode.env.clipboard.readText();
 		try {
@@ -566,15 +545,10 @@ suite('SCM change navigation E2E', () => {
 		const capturePath = process.env.BGV_FAKE_CODEX_CAPTURE_PATH;
 		assert.ok(fakeCodexPath, 'runTest.ts must provide the fake Codex executable');
 		assert.ok(capturePath, 'runTest.ts must provide the fake Codex capture path');
-		const fakeClaudePath = process.env.BGV_FAKE_CLAUDE_PATH;
-		assert.ok(fakeClaudePath, 'runTest.ts must provide the fake Claude executable');
 		const config = vscode.workspace.getConfiguration('better-git-vscode');
 		const previousCodexExecutable = config.inspect<string>('codexExecutablePath')?.globalValue;
-		const previousClaudeExecutable = config.inspect<string>('claudeExecutablePath')?.globalValue;
 		try {
 			await config.update('codexExecutablePath', fakeCodexPath, vscode.ConfigurationTarget.Global);
-			await config.update('claudeExecutablePath', fakeClaudePath, vscode.ConfigurationTarget.Global);
-			await chooseCommitMessageProvider('codex');
 			const staged = lines(40, 'mod_a').split('\n');
 			staged[4] = 'STAGED_CODEX_MARKER';
 			write('committed/mod_a.txt', staged.join('\n'));
@@ -619,7 +593,6 @@ suite('SCM change navigation E2E', () => {
 		} finally {
 			repo.inputBox.value = '';
 			await config.update('codexExecutablePath', previousCodexExecutable, vscode.ConfigurationTarget.Global);
-			await config.update('claudeExecutablePath', previousClaudeExecutable, vscode.ConfigurationTarget.Global);
 		}
 	});
 
@@ -628,15 +601,10 @@ suite('SCM change navigation E2E', () => {
 		const capturePath = process.env.BGV_FAKE_CODEX_CAPTURE_PATH;
 		assert.ok(fakeCodexPath, 'runTest.ts must provide the fake Codex executable');
 		assert.ok(capturePath, 'runTest.ts must provide the fake Codex capture path');
-		const fakeClaudePath = process.env.BGV_FAKE_CLAUDE_PATH;
-		assert.ok(fakeClaudePath, 'runTest.ts must provide the fake Claude executable');
 		const config = vscode.workspace.getConfiguration('better-git-vscode');
 		const previousCodexExecutable = config.inspect<string>('codexExecutablePath')?.globalValue;
-		const previousClaudeExecutable = config.inspect<string>('claudeExecutablePath')?.globalValue;
 		try {
 			await config.update('codexExecutablePath', fakeCodexPath, vscode.ConfigurationTarget.Global);
-			await config.update('claudeExecutablePath', fakeClaudePath, vscode.ConfigurationTarget.Global);
-			await chooseCommitMessageProvider('codex');
 			const working = lines(40, 'mod_a').split('\n');
 			working[4] = 'WORKING_CODEX_MARKER';
 			write('committed/mod_a.txt', working.join('\n'));
@@ -674,113 +642,6 @@ suite('SCM change navigation E2E', () => {
 		} finally {
 			repo.inputBox.value = '';
 			await config.update('codexExecutablePath', previousCodexExecutable, vscode.ConfigurationTarget.Global);
-			await config.update('claudeExecutablePath', previousClaudeExecutable, vscode.ConfigurationTarget.Global);
-		}
-	});
-
-	test('Claude commit message uses low effort, no tools or settings, and fills the selected repository input', async () => {
-		const fakeClaudePath = process.env.BGV_FAKE_CLAUDE_PATH;
-		const capturePath = process.env.BGV_FAKE_CLAUDE_CAPTURE_PATH;
-		assert.ok(fakeClaudePath, 'runTest.ts must provide the fake Claude executable');
-		assert.ok(capturePath, 'runTest.ts must provide the fake Claude capture path');
-		const fakeCodexPath = process.env.BGV_FAKE_CODEX_PATH;
-		assert.ok(fakeCodexPath, 'runTest.ts must provide the fake Codex executable');
-		const config = vscode.workspace.getConfiguration('better-git-vscode');
-		const previousCodexExecutable = config.inspect<string>('codexExecutablePath')?.globalValue;
-		const previousClaudeExecutable = config.inspect<string>('claudeExecutablePath')?.globalValue;
-		try {
-			await config.update('codexExecutablePath', fakeCodexPath, vscode.ConfigurationTarget.Global);
-			await config.update('claudeExecutablePath', fakeClaudePath, vscode.ConfigurationTarget.Global);
-			await chooseCommitMessageProvider('claude');
-			const working = lines(40, 'mod_a').split('\n');
-			working[4] = 'CLAUDE_REPOSITORY_INPUT_MARKER';
-			write('committed/mod_a.txt', working.join('\n'));
-			await refreshUntil(
-				() => inWorkingTree('committed/mod_a.txt', 5),
-				'Claude working-tree fixture to appear'
-			);
-			repo.inputBox.value = '';
-			fs.rmSync(capturePath, { force: true });
-
-			await vscode.commands.executeCommand(
-				'better-git-vscode.generate-commit-message-with-ai',
-				{ rootUri: vscode.Uri.file(ws) }
-			);
-
-			assert.strictEqual(repo.inputBox.value, 'test: generated working message with Claude');
-			const capture = readFakeAiCapture(capturePath);
-			assert.ok(path.basename(capture.cwd).startsWith('better-git-ai-'));
-			assert.notStrictEqual(capture.cwd, ws);
-			assert.strictEqual(capture.args[capture.args.indexOf('--model') + 1], 'opus');
-			assert.ok(capture.args.includes('-p'));
-			assert.strictEqual(capture.args[capture.args.indexOf('--output-format') + 1], 'json');
-			assert.strictEqual(capture.args[capture.args.indexOf('--effort') + 1], 'low');
-			assert.strictEqual(capture.args[capture.args.indexOf('--tools') + 1], '');
-			assert.strictEqual(capture.args[capture.args.indexOf('--setting-sources') + 1], '');
-			assert.ok(capture.args.includes('--no-session-persistence'));
-			const schema = JSON.parse(capture.args[capture.args.indexOf('--json-schema') + 1]);
-			assert.deepStrictEqual(schema.required, ['commitMessage']);
-			assert.strictEqual(schema.additionalProperties, false);
-			assert.ok(capture.prompt.includes('The scope is working tree.'));
-			assert.ok(capture.prompt.includes('CLAUDE_REPOSITORY_INPUT_MARKER'));
-		} finally {
-			repo.inputBox.value = '';
-			await config.update('codexExecutablePath', previousCodexExecutable, vscode.ConfigurationTarget.Global);
-			await config.update('claudeExecutablePath', previousClaudeExecutable, vscode.ConfigurationTarget.Global);
-		}
-	});
-
-	test('Codex commit message falls back to Claude once with the same selected repository context', async () => {
-		const fakeClaudePath = process.env.BGV_FAKE_CLAUDE_PATH;
-		const capturePath = process.env.BGV_FAKE_CLAUDE_CAPTURE_PATH;
-		assert.ok(fakeClaudePath, 'runTest.ts must provide the fake Claude executable');
-		assert.ok(capturePath, 'runTest.ts must provide the fake Claude capture path');
-		const fakeCodexPath = process.env.BGV_FAKE_CODEX_PATH;
-		assert.ok(fakeCodexPath, 'runTest.ts must provide the fake Codex executable');
-		const config = vscode.workspace.getConfiguration('better-git-vscode');
-		const previousCodexExecutable = config.inspect<string>('codexExecutablePath')?.globalValue;
-		const previousClaudeExecutable = config.inspect<string>('claudeExecutablePath')?.globalValue;
-		try {
-			await config.update('codexExecutablePath', fakeCodexPath, vscode.ConfigurationTarget.Global);
-			await config.update('claudeExecutablePath', fakeClaudePath, vscode.ConfigurationTarget.Global);
-			await chooseCommitMessageProvider('codex');
-			process.env.BGV_FAKE_CODEX_FAIL = '1';
-			const working = lines(40, 'mod_a').split('\n');
-			working[4] = 'CLAUDE_REPOSITORY_INPUT_MARKER';
-			write('committed/mod_a.txt', working.join('\n'));
-			await refreshUntil(
-				() => inWorkingTree('committed/mod_a.txt', 5),
-				'Claude working-tree fixture to appear'
-			);
-			repo.inputBox.value = '';
-			fs.rmSync(capturePath, { force: true });
-
-			await vscode.commands.executeCommand(
-				'better-git-vscode.generate-commit-message-with-ai',
-				{ rootUri: vscode.Uri.file(ws) }
-			);
-
-			assert.strictEqual(repo.inputBox.value, 'test: generated working message with Claude');
-			const capture = readFakeAiCapture(capturePath);
-			assert.ok(path.basename(capture.cwd).startsWith('better-git-ai-'));
-			assert.notStrictEqual(capture.cwd, ws);
-			assert.strictEqual(capture.args[capture.args.indexOf('--model') + 1], 'opus');
-			assert.ok(capture.args.includes('-p'));
-			assert.strictEqual(capture.args[capture.args.indexOf('--output-format') + 1], 'json');
-			assert.strictEqual(capture.args[capture.args.indexOf('--effort') + 1], 'low');
-			assert.strictEqual(capture.args[capture.args.indexOf('--tools') + 1], '');
-			assert.strictEqual(capture.args[capture.args.indexOf('--setting-sources') + 1], '');
-			assert.ok(capture.args.includes('--no-session-persistence'));
-			const schema = JSON.parse(capture.args[capture.args.indexOf('--json-schema') + 1]);
-			assert.deepStrictEqual(schema.required, ['commitMessage']);
-			assert.strictEqual(schema.additionalProperties, false);
-			assert.ok(capture.prompt.includes('The scope is working tree.'));
-			assert.ok(capture.prompt.includes('CLAUDE_REPOSITORY_INPUT_MARKER'));
-		} finally {
-			delete process.env.BGV_FAKE_CODEX_FAIL;
-			repo.inputBox.value = '';
-			await config.update('codexExecutablePath', previousCodexExecutable, vscode.ConfigurationTarget.Global);
-			await config.update('claudeExecutablePath', previousClaudeExecutable, vscode.ConfigurationTarget.Global);
 		}
 	});
 

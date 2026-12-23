@@ -4,7 +4,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { readIndexSnapshot, readStageTransactionPaths, restoreStageTransaction } from "../../gitStageUndo";
-import { StoredStageTransaction } from "../../stageTransactionStore";
+import { pathToFileURL } from "url";
+import { StageTransactionObserver } from "../../stageTransactionObserver";
+import { StageTransactionStore, StoredStageTransaction } from "../../stageTransactionStore";
 
 suite("Git stage undo safety", () => {
     let root: string;
@@ -32,6 +34,115 @@ suite("Git stage undo safety", () => {
             ...after, beforeIndexTree: before.indexTree, afterIndexTree: after.indexTree,
             recordedAt: new Date().toISOString() };
     };
+
+    const observer = () => new StageTransactionObserver(
+        new StageTransactionStore(path.join(root, ".git", "undo.json")), readIndexSnapshot);
+    const details = (...names: string[]) => {
+        const uris = names.map(name => pathToFileURL(path.join(root, name)).href);
+        return { kind: "betterGitStage" as const, uri: uris[0], uris };
+    };
+
+    test("a warm stage separates a terminal add even before its notification", async () => {
+        const owner = observer();
+        await owner.prepare(root);
+        write("b.txt", "external");
+        git("add", "b.txt");
+        const prepared = await owner.prepareStage(root);
+        write("a.txt", "reviewed");
+        git("add", "a.txt");
+        owner.notify(root);
+        await owner.observe(root, { ...details("a.txt"), prepared });
+        assert.strictEqual((await owner.undoLatest(restoreStageTransaction)).status, "undone");
+        assert.strictEqual(git("diff", "--cached", "--name-only"), "b.txt");
+        assert.strictEqual((await owner.undoLatest(restoreStageTransaction)).status, "undone");
+        assert.strictEqual(git("diff", "--cached", "--name-only"), "");
+        assert.strictEqual(fs.readFileSync(path.join(root, "a.txt"), "utf8"), "reviewed");
+        assert.strictEqual(fs.readFileSync(path.join(root, "b.txt"), "utf8"), "external");
+    });
+
+    test("a later whole-file stage preserves an unseen partial stage of the same file", async () => {
+        const owner = observer();
+        await owner.prepare(root);
+        write("a.txt", "partial");
+        git("add", "a.txt");
+        write("a.txt", "all changes");
+        const prepared = await owner.prepareStage(root);
+        git("add", "a.txt");
+        await owner.observe(root, { ...details("a.txt"), prepared });
+        assert.strictEqual((await owner.undoLatest(restoreStageTransaction)).status, "undone");
+        assert.strictEqual(git("show", ":a.txt"), "partial");
+    });
+
+    test("a mixed receipt cannot restore an unrelated path even after an early notification", async () => {
+        const owner = observer();
+        const prepared = await owner.prepareStage(root);
+        write("a.txt", "ours");
+        write("other", "theirs");
+        git("add", "other");
+        git("add", "a.txt");
+        owner.notify(root);
+        await owner.observe(root, { ...details("a.txt"), prepared });
+        const tree = git("write-tree");
+        assert.strictEqual((await owner.undoLatest(restoreStageTransaction)).status, "mixed-stage");
+        assert.strictEqual(git("write-tree"), tree);
+        assert.strictEqual(fs.existsSync(path.join(root, ".git", "index.lock")), false);
+    });
+
+    test("a no-op add cannot take ownership of the preceding external receipt", async () => {
+        const owner = observer();
+        await owner.prepare(root);
+        write("other", "external");
+        git("add", "other");
+        const prepared = await owner.prepareStage(root);
+        git("add", "a.txt");
+        await owner.observe(root, { ...details("a.txt"), prepared });
+        assert.strictEqual((await owner.loadLatestReceipt())?.kind, "observedIndexChange");
+        assert.strictEqual((await owner.undoLatest(restoreStageTransaction)).status, "undone");
+    });
+
+    test("exact multi-file restore survives another window observing it first", async () => {
+        const owner = observer();
+        const second = observer();
+        const names = ["a.txt", "file #1%.txt"];
+        await second.prepare(root);
+        const prepared = await owner.prepareStage(root);
+        for (const name of names) { write(name, "stage batch"); }
+        git("add", ...names);
+        await second.observe(root);
+        await owner.observe(root, { ...details(...names), prepared });
+        assert.deepStrictEqual((await owner.loadLatestReceipt())?.uris, details(...names).uris);
+        assert.strictEqual((await second.undoLatest(restoreStageTransaction)).status, "undone");
+        assert.strictEqual(git("diff", "--cached", "--name-only"), "");
+        assert.strictEqual((await owner.undoLatest(restoreStageTransaction)).status, "empty");
+    });
+
+    test("a delayed save leaves a newer unrelated stage unlabelled", async () => {
+        const owner = observer();
+        const prepared = await owner.prepareStage(root);
+        write("a.txt", "ours");
+        git("add", "a.txt");
+        await owner.observe(root);
+        write("other", "external");
+        git("add", "other");
+        await owner.observe(root, { ...details("a.txt"), prepared });
+        const latest = await owner.loadLatestReceipt();
+        assert.strictEqual(latest?.kind, "observedIndexChange");
+        assert.strictEqual(latest?.uri, undefined);
+        assert.strictEqual((await owner.undoLatest(restoreStageTransaction)).status, "undone");
+        assert.strictEqual(git("diff", "--cached", "--name-only"), "a.txt");
+    });
+
+    test("a stage immediately after an unreported commit remains undoable", async () => {
+        const owner = observer();
+        await owner.prepare(root);
+        git("commit", "--allow-empty", "-qm", "new HEAD");
+        const prepared = await owner.prepareStage(root);
+        write("a.txt", "new");
+        git("add", "a.txt");
+        await owner.observe(root, { ...details("a.txt"), prepared });
+        assert.strictEqual((await owner.undoLatest(restoreStageTransaction)).status, "undone");
+        assert.strictEqual(git("diff", "--cached", "--name-only"), "");
+    });
 
     test("reads exact HEAD identity despite log settings and a file named HEAD", async () => {
         write("HEAD", "a working file, not a revision\n");

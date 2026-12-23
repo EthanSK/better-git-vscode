@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import { CommitMessageGenerator } from "../../codexCommitMessage";
 
 suite("Commit message concurrency", () => {
-    test("reserves a repository before collecting the diff or choosing a provider", async () => {
+    test("reserves a repository before collecting the diff or checking Codex", async () => {
         // Use the actual command implementation without registering its public
         // command twice in the running Extension Development Host.
         const generator = Object.create(CommitMessageGenerator.prototype) as any;

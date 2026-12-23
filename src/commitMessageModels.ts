@@ -17,12 +17,11 @@ const versionCompare = (a: number[], b: number[]): number => {
     return 0;
 };
 
-// Try the documented baseline when an older catalogue predates Luna. An account
-// rejection follows the normal Claude fallback, never the CLI's flagship default.
+// rejection ends the request without changing providers.
 export const codexBaseline: CommitModel = { id: "gpt-6-luna", name: "GPT-6 Luna", effort: "low" };
 
 export function selectCodexCommitModel(values: readonly unknown[]): CommitModel {
-    // Ethan: Codex first; newest recognized small-model generation, then smallest within that generation.
+    // Ethan: Codex only, newest recognized small-model generation, then smallest within that generation.
     // Do not substitute a newer flagship or equate the desktop's model picker with this CLI's availability.
     const candidates = values.flatMap(value => {
         const m = record(value);
@@ -42,40 +41,14 @@ export function selectCodexCommitModel(values: readonly unknown[]): CommitModel 
     return candidates[0]?.model ?? codexBaseline;
 }
 
-export function selectClaudeCommitModel(values: readonly unknown[]): CommitModel | undefined {
-    // Ethan clarified "newest generation, smallest within it" (Opus 5.5 at that time), not always Haiku.
-    // Keep the generation comparison ahead of family size so future catalogues preserve that choice.
-    const candidates = values.flatMap(value => {
-        const m = record(value);
-        if (!m || typeof m.value !== "string" || m.value === "default" || m.disabled === true) { return []; }
-        // Older SDK catalogues have displayName but no resolvedModel. Never rank
-        // default/best/opusplan or extended-context aliases as different models.
-        const id = typeof m.resolvedModel === "string" ? m.resolvedModel : m.value;
-        const canonical = /^claude-(haiku|sonnet|opus|fable)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
-        const display = /^(Haiku|Sonnet|Opus|Fable)\s+(\d+)(?:\.(\d+))?$/i.exec(m.displayName ?? "");
-        const match = canonical ?? display;
-        if (!match || /\[|plan/.test(m.value)) { return []; }
-        const family = match[1].toLowerCase();
-        const efforts = Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels : [];
-        const effort = m.supportsEffort === true ? ["low", "medium", "high"].find(e => efforts.includes(e)) ?? "low" : undefined;
-        return [{ version: [Number(match[2]), Number(match[3] ?? 0)],
-            size: ["haiku", "sonnet", "opus", "fable"].indexOf(family),
-            model: { id: m.value, name: typeof m.displayName === "string" ? m.displayName : id, effort } }];
-    });
-    candidates.sort((a, b) => versionCompare(b.version, a.version) || a.size - b.size);
-    return candidates[0]?.model;
-}
-
 /** A short-lived metadata handshake only: never starts a thread or sends a diff. */
 export function discoverCommitModels(
-    provider: "codex" | "claude", executable: string, cwd: string, signal: AbortSignal,
+    executable: string, cwd: string, signal: AbortSignal,
     timeoutMs = 15_000
 ): Promise<unknown[]> {
     if (signal.aborted) { return Promise.reject(new Error("Model discovery cancelled")); }
     return new Promise((resolve, reject) => {
-        const args = provider === "codex" ? ["app-server"] : ["-p", "--input-format", "stream-json",
-            "--output-format", "stream-json", "--verbose", "--tools", "", "--setting-sources", "",
-            "--no-session-persistence", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}'];
+        const args = ["app-server"];
         const child = spawn(executable, args, { cwd, env: { ...process.env, NO_COLOR: "1" }, stdio: "pipe" });
         let settled = false;
         let buffer = "";
@@ -118,14 +91,7 @@ export function discoverCommitModels(
                 let message: RecordValue | undefined;
                 try { message = record(JSON.parse(line)); } catch { continue; }
                 if (!message) { continue; }
-                if (provider === "claude") {
-                    if (message.type !== "control_response" || message.response?.request_id !== "models") { continue; }
-                    const data = message.response?.response?.models;
-                    if (message.response?.subtype !== "success" || !Array.isArray(data)) {
-                        finish(new Error("Claude model discovery failed")); return;
-                    }
-                    models.push(...data); finish();
-                } else if (message.id === 1) {
+                if (message.id === 1) {
                     if (message.error) { finish(new Error("Codex initialization failed")); return; }
                     send({ method: "initialized", params: {} });
                     send({ id: requestId, method: "model/list", params: { limit: 100, includeHidden: false } });
@@ -143,9 +109,7 @@ export function discoverCommitModels(
                 }
             }
         });
-        send(provider === "codex"
-            ? { id: 1, method: "initialize", params: { clientInfo: { name: "better_git_commit", version: "1.0" } } }
-            : { type: "control_request", request_id: "models", request: { subtype: "initialize" } });
+        send({ id: 1, method: "initialize", params: { clientInfo: { name: "better_git_commit", version: "1.0" } } });
         if (signal.aborted) { cancel(); }
     });
 }

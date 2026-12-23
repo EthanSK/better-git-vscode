@@ -2,6 +2,7 @@ import { StageTransactionStore, StoredStageTransaction, StageUndoResult } from "
 import { IndexSnapshot, RestoreResult } from "./gitStageUndo";
 
 export interface StageTransactionDetails {
+    prepared?: IndexSnapshot;
     kind: "betterGitStage" | "observedIndexChange";
     uri?: string;
     uris?: string[];
@@ -35,6 +36,18 @@ export class StageTransactionObserver {
                 this.baselines.set(repoRoot, await this.readSnapshot(repoRoot));
             }
         });
+    }
+
+    // A warm activation baseline can predate an unreported terminal add. Record
+    // that transition separately before starting our own add. Keep the observer
+    // queue free during the actual mutation. Found and fixed by GPT-6.3 Astra.
+    async prepareStage(repoRoot: string): Promise<IndexSnapshot> {
+        let prepared!: IndexSnapshot;
+        await this.enqueue(async () => {
+            await this.observeNow(repoRoot, undefined, false);
+            prepared = this.baselines.get(repoRoot)!;
+        });
+        return prepared;
     }
 
     async observe(repoRoot: string, details?: StageTransactionDetails): Promise<void> {

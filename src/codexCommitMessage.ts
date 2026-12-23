@@ -4,7 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import { GitStatus } from "./gitStatus";
-import { CommitModel, codexBaseline, discoverCommitModels, selectClaudeCommitModel, selectCodexCommitModel } from "./commitMessageModels";
+import { CommitModel, codexBaseline, discoverCommitModels, selectCodexCommitModel } from "./commitMessageModels";
 
 interface GitChange {
     readonly status: number;
@@ -40,14 +40,10 @@ interface CommitChangeContext {
     readonly truncated: boolean;
 }
 
-type CommitMessageProvider = "codex" | "claude";
-
 interface ProviderExecution {
-    readonly provider: CommitMessageProvider;
-    readonly displayName: "Codex" | "Claude Code";
+    readonly displayName: "Codex";
     readonly executable: string;
     model?: CommitModel;
-    fallbackFromCodex?: boolean;
 }
 
 interface ProcessOutput {
@@ -57,7 +53,6 @@ interface ProcessOutput {
 
 export class CommitMessageGenerator implements vscode.Disposable {
     static readonly generateCommand = "better-git-vscode.generate-commit-message-with-ai";
-    static readonly changeProviderCommand = "better-git-vscode.change-commit-message-ai-provider";
 
     private static readonly maxContextCharacters = 200_000;
     private static readonly maxUntrackedFileBytes = 32_000;
@@ -78,18 +73,6 @@ export class CommitMessageGenerator implements vscode.Disposable {
             vscode.commands.registerCommand(
                 CommitMessageGenerator.generateCommand,
                 async (...targets: unknown[]) => this.execute(targets)
-            ),
-            vscode.commands.registerCommand(
-                CommitMessageGenerator.changeProviderCommand,
-                async () => {
-                    const provider = await this.chooseProvider();
-                    if (provider) {
-                        vscode.window.setStatusBarMessage(
-                            `Better Git: Commit messages will use ${provider === "codex" ? "Codex, then Claude Code if needed" : "Claude Code"}.`,
-                            4000
-                        );
-                    }
-                }
             ),
         ];
     }
@@ -131,8 +114,7 @@ export class CommitMessageGenerator implements vscode.Disposable {
                 return;
             }
 
-            // Reserve before any diff/provider await. A second command can
-            // arrive while context collection or the provider picker is open.
+            // Reserve before collecting context or checking Codex availability.
             this.runningRepositoryPaths.add(normalizedRepositoryPath);
             reservedRepositoryPath = normalizedRepositoryPath;
             const originalInput = repository.inputBox.value;
@@ -145,7 +127,7 @@ export class CommitMessageGenerator implements vscode.Disposable {
                 return;
             }
 
-            let execution = await this.resolveProviderExecution();
+            const execution = await this.resolveProviderExecution();
             if (!execution) {
                 return;
             }
@@ -158,13 +140,11 @@ export class CommitMessageGenerator implements vscode.Disposable {
                 },
                 async (progress, token) => {
                     const report = (selected: ProviderExecution) => {
-                        execution = selected;
-                        providerExecution = selected;
-                        const message = `${selected.fallbackFromCodex ? "Codex unavailable; using " : "Using "}${selected.displayName}: ${selected.model?.name ?? "checking models"}`;
+                        const message = "Using Codex · " + (selected.model?.name ?? "checking models");
                         progress.report({ message });
                         this.output.appendLine(message);
                     };
-                    return this.generateWithFallback(execution!, changeContext, token, report);
+                    return this.generate(execution, changeContext, token, report);
                 }
             );
 
@@ -188,7 +168,7 @@ export class CommitMessageGenerator implements vscode.Disposable {
                 4000
             );
         } catch (error) {
-            if (error instanceof vscode.CancellationError) {
+            if (this.disposed || error instanceof vscode.CancellationError) {
                 return;
             }
             await vscode.window.showErrorMessage(this.userFacingError(error, providerExecution));
@@ -339,78 +319,28 @@ export class CommitMessageGenerator implements vscode.Disposable {
     }
 
     private async resolveProviderExecution(): Promise<ProviderExecution | undefined> {
-        const provider = this.globalState.get<CommitMessageProvider>(CommitMessageGenerator.providerStateKey)
-            ?? await this.chooseProvider();
-        if (!provider) {
-            return undefined;
-        }
-
-        const executable = await this.findExecutable(provider);
-        if (!executable && provider === "codex") {
-            const fallback = await this.findExecutable("claude");
-            if (fallback) { return { provider: "claude", displayName: "Claude Code", executable: fallback, fallbackFromCodex: true }; }
-        }
+        const executable = await this.findExecutable();
         if (!executable) {
-            const settingName = provider === "codex" ? "Codex Executable Path" : "Claude Executable Path";
-            throw new Error(
-                `${this.providerName(provider)} CLI was not found. Set Better Git: ${settingName} to its executable.`
-            );
+            throw new Error("Codex CLI was not found. Set Codex Executable Path in Better Git settings.");
         }
-        return {
-            provider,
-            displayName: this.providerName(provider),
-            executable,
-        };
+        // A saved choice for a different service never authorizes sending
+        // the diff to Codex. Ask once when migrating that preference. — GPT-6.3 Astra
+        const key = CommitMessageGenerator.providerStateKey;
+        const previous = this.globalState.get<string>(key);
+        if (previous && previous !== "codex") {
+            const choice = await vscode.window.showInformationMessage(
+                "Use Codex to generate commit messages?",
+                { modal: true, detail: "Better Git now uses Codex only. It sends staged changes, or working changes and untracked files when nothing is staged." },
+                "Use Codex"
+            );
+            if (choice !== "Use Codex") { return undefined; }
+            await this.globalState.update(key, "codex");
+        }
+        return { displayName: "Codex", executable };
     }
 
-    private async chooseProvider(): Promise<CommitMessageProvider | undefined> {
-        const providers: CommitMessageProvider[] = ["codex", "claude"];
-        const detected = (
-            await Promise.all(providers.map(async (provider) => {
-                const executable = await this.findExecutable(provider);
-                return executable ? { provider, executable } : undefined;
-            }))
-        ).filter((candidate): candidate is { provider: CommitMessageProvider; executable: string } =>
-            candidate !== undefined
-        );
-        if (detected.length === 0) {
-            const openSettings = "Open Settings";
-            const choice = await vscode.window.showErrorMessage(
-                "Better Git: No supported AI CLI was found. Install and sign in to Codex or Claude Code, or set an executable path.",
-                openSettings
-            );
-            if (choice === openSettings) {
-                await vscode.commands.executeCommand(
-                    "workbench.action.openSettings",
-                    "@ext:EthanSK.better-git-vscode executable path"
-                );
-            }
-            return undefined;
-        }
-
-        const currentProvider = this.globalState.get<CommitMessageProvider>(
-            CommitMessageGenerator.providerStateKey
-        );
-        const selected = await vscode.window.showQuickPick(
-            detected.map(({ provider, executable }) => ({
-                label: provider === "codex" ? "Codex, then Claude Code" : "Claude Code",
-                description: currentProvider === provider ? "Current provider" : undefined,
-                detail: provider === "codex" ? `Use Claude Code if Codex fails. ${executable}` : executable,
-                provider,
-            })),
-            {
-                placeHolder: "Choose the AI account Better Git should use for commit messages",
-            }
-        );
-        if (!selected) {
-            return undefined;
-        }
-        await this.globalState.update(CommitMessageGenerator.providerStateKey, selected.provider);
-        return selected.provider;
-    }
-
-    private async findExecutable(provider: CommitMessageProvider): Promise<string | undefined> {
-        const configured = this.configuredExecutable(provider);
+    private async findExecutable(): Promise<string | undefined> {
+        const configured = vscode.workspace.getConfiguration("better-git-vscode").get<string>("codexExecutablePath", "codex").trim();
         if (!configured) {
             return undefined;
         }
@@ -425,19 +355,8 @@ export class CommitMessageGenerator implements vscode.Disposable {
                 candidates.push(...this.executableCandidates(path.join(directory, expandedConfigured)));
             }
         }
-        if (process.platform === "darwin" && configured === provider) {
-            const standardPaths = provider === "codex"
-                ? [
-                    "/opt/homebrew/bin/codex",
-                    "/usr/local/bin/codex",
-                    path.join(os.homedir(), ".local", "bin", "codex"),
-                ]
-                : [
-                    path.join(os.homedir(), ".local", "bin", "claude"),
-                    "/opt/homebrew/bin/claude",
-                    "/usr/local/bin/claude",
-                ];
-            candidates.push(...standardPaths);
+        if (process.platform === "darwin" && configured === "codex") {
+            candidates.push("/opt/homebrew/bin/codex", "/usr/local/bin/codex", path.join(os.homedir(), ".local", "bin", "codex"));
         }
 
         for (const candidate of [...new Set(candidates)]) {
@@ -464,64 +383,19 @@ export class CommitMessageGenerator implements vscode.Disposable {
         return [candidate, ...extensions.map((extension) => `${candidate}${extension.toLowerCase()}`)];
     }
 
-    private configuredExecutable(provider: CommitMessageProvider): string {
-        const configuration = vscode.workspace.getConfiguration("better-git-vscode");
-        switch (provider) {
-            case "codex":
-                return configuration.get<string>("codexExecutablePath", "codex").trim();
-            case "claude":
-                return configuration.get<string>("claudeExecutablePath", "claude").trim();
-        }
-    }
-
-    private providerName(provider: CommitMessageProvider): "Codex" | "Claude Code" {
-        switch (provider) {
-            case "codex":
-                return "Codex";
-            case "claude":
-                return "Claude Code";
-        }
-    }
-
-    private async generateWithFallback(
-        execution: ProviderExecution,
-        context: CommitChangeContext,
-        token: vscode.CancellationToken,
-        report: (execution: ProviderExecution) => void
-    ): Promise<string> {
-        try {
-            return await this.generate(execution, context, token, report);
-        } catch (error) {
-            // Ethan chose Codex first, then one Claude fallback so either subscription can work. An
-            // intentional Cancel must stop here, never spend another provider attempt behind his back.
-            if (this.disposed || token.isCancellationRequested || error instanceof vscode.CancellationError) { throw new vscode.CancellationError(); }
-            if (execution.provider !== "codex") { throw error; }
-            const executable = await this.findExecutable("claude");
-            if (!executable) { throw error; }
-            if (this.disposed || token.isCancellationRequested) { throw new vscode.CancellationError(); }
-            const fallback: ProviderExecution = { provider: "claude", displayName: "Claude Code", executable, fallbackFromCodex: true };
-            // Do not log the prompt, diff, CLI stderr or generated message.
-            this.output.appendLine("Codex failed; trying Claude Code once.");
-            return this.generate(fallback, context, token, report);
-        }
-    }
-
     private async selectModel(execution: ProviderExecution, cwd: string, token: vscode.CancellationToken): Promise<CommitModel> {
         if (this.disposed || token.isCancellationRequested) { throw new vscode.CancellationError(); }
         const controller = new AbortController();
         this.discoveries.add(controller);
         const cancellation = token.onCancellationRequested(() => controller.abort());
         try {
-            const models = await discoverCommitModels(execution.provider, execution.executable, cwd, controller.signal);
+            const models = await discoverCommitModels(execution.executable, cwd, controller.signal);
             if (this.disposed || token.isCancellationRequested) { throw new vscode.CancellationError(); }
-            if (execution.provider === "codex") { return selectCodexCommitModel(models); }
-            const model = selectClaudeCommitModel(models);
-            if (!model) { throw new Error("No supported Claude model found"); }
-            return model;
+            return selectCodexCommitModel(models);
         } catch (error) {
             if (controller.signal.aborted || token.isCancellationRequested) { throw new vscode.CancellationError(); }
             this.output.appendLine(`${execution.displayName} model catalogue unavailable; using compatibility model.`);
-            return execution.provider === "codex" ? codexBaseline : { id: "opus", name: "Opus (latest alias)", effort: "low" };
+            return codexBaseline;
         } finally {
             cancellation.dispose();
             this.discoveries.delete(controller);
@@ -539,25 +413,7 @@ export class CommitMessageGenerator implements vscode.Disposable {
             report(providerExecution);
             providerExecution.model = await this.selectModel(providerExecution, temporaryDirectory, token);
             report(providerExecution);
-            let generated: unknown;
-            switch (providerExecution.provider) {
-                case "codex":
-                    generated = await this.generateWithCodex(
-                        providerExecution,
-                        changeContext,
-                        temporaryDirectory,
-                        token
-                    );
-                    break;
-                case "claude":
-                    generated = await this.generateWithClaude(
-                        providerExecution,
-                        changeContext,
-                        temporaryDirectory,
-                        token
-                    );
-                    break;
-            }
+            const generated = await this.generateWithCodex(providerExecution, changeContext, temporaryDirectory, token);
             return this.commitMessageFrom(generated, providerExecution.displayName);
         } finally {
             await fs.promises.rm(temporaryDirectory, { recursive: true, force: true });
@@ -608,46 +464,6 @@ export class CommitMessageGenerator implements vscode.Disposable {
         return JSON.parse(await fs.promises.readFile(outputPath, "utf8"));
     }
 
-    private async generateWithClaude(
-        providerExecution: ProviderExecution,
-        changeContext: CommitChangeContext,
-        temporaryDirectory: string,
-        token: vscode.CancellationToken
-    ): Promise<unknown> {
-        const args = [
-            "-p",
-            "--model",
-            providerExecution.model!.id,
-            "--output-format",
-            "json",
-            "--json-schema",
-            this.commitMessageSchema(),
-            ...(providerExecution.model!.effort ? ["--effort", providerExecution.model!.effort] : []),
-            "--tools",
-            "",
-            "--setting-sources",
-            "",
-            "--no-session-persistence",
-        ];
-        const output = await this.runProcess(
-            providerExecution,
-            args,
-            temporaryDirectory,
-            this.prompt(changeContext),
-            token
-        );
-        const envelope: unknown = JSON.parse(output.stdout);
-        if (
-            typeof envelope !== "object" ||
-            envelope === null ||
-            ("is_error" in envelope && envelope.is_error === true) ||
-            !("structured_output" in envelope)
-        ) {
-            throw new Error("Claude Code returned an invalid commit message.");
-        }
-        return envelope.structured_output;
-    }
-
     private commitMessageSchema(): string {
         return JSON.stringify({
             type: "object",
@@ -690,7 +506,7 @@ export class CommitMessageGenerator implements vscode.Disposable {
             `The scope is ${changeContext.scope}. When staged changes exist, unstaged changes are intentionally excluded.`,
             "Use an imperative subject of at most 72 characters with no trailing period.",
             "Add a short body after a blank line only when it materially clarifies multiple changes or the reason.",
-            "Do not mention AI, Codex, Claude, prompts, diffs, or that the message was generated.",
+            "Do not mention AI, Codex, prompts, diffs, or that the message was generated.",
             "Return only the commitMessage field required by the JSON schema.",
             truncationNote,
             "<changes>",
@@ -783,7 +599,7 @@ export class CommitMessageGenerator implements vscode.Disposable {
     }
 
     private userFacingError(error: unknown, providerExecution: ProviderExecution | undefined): string {
-        const displayName = providerExecution?.displayName ?? "AI provider";
+        const displayName = providerExecution?.displayName ?? "Codex";
         const executable = providerExecution?.executable ?? "";
         if (this.errorCode(error) === "ENOENT") {
             return `Better Git: ${displayName} CLI was not found at ${executable}. Check its executable-path setting.`;

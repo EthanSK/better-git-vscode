@@ -3,7 +3,7 @@
 import { randomUUID } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { IndexSnapshot, RestoreResult, sameHead } from "./gitStageUndo";
+import { IndexSnapshot, RestoreResult, sameHead, stagePathScope } from "./gitStageUndo";
 
 // Ethan chose THREE entries to bound Undo memory/history work. This is one chronological stack across
 // worktrees, not three per repository; a multi-file stage is one entry and one Undo restores that batch.
@@ -259,7 +259,7 @@ export class StageTransactionStore {
         repoRoot: string,
         readSnapshot: () => Promise<IndexSnapshot>,
         fallback: IndexSnapshot | undefined,
-        details?: Pick<StoredStageTransaction, "kind" | "uri" | "uris" | "view">,
+        details?: Pick<StoredStageTransaction, "kind" | "uri" | "uris" | "view"> & { prepared?: IndexSnapshot },
         suppressed = false
     ): Promise<IndexSnapshot> {
         let transition: ObservedIndexTransition | undefined;
@@ -275,25 +275,35 @@ export class StageTransactionStore {
             }
             if (!sameHead(previous, current)) {
                 state.entries = state.entries.filter((entry) => entry.repoRoot !== repoRoot);
-            } else if (previous.indexTree === current.indexTree) {
-                const latest = state.entries[findLastMatchingIndex(state.entries, (entry) => entry.repoRoot === repoRoot)];
-                if (latest && sameHead(latest, current) && latest.afterIndexTree === current.indexTree &&
-                    details?.kind === "betterGitStage") {
-                    latest.kind = details.kind;
-                    latest.uri = details.uri ?? latest.uri;
-                    latest.uris = details.uris ?? latest.uris;
-                    latest.view = details.view ?? latest.view;
-                }
-            } else if (!suppressed) {
+                return current;
+            }
+            if (previous.indexTree !== current.indexTree && !suppressed) {
                 state.entries.push({
                     schema: 2, id: randomUUID(), repoRoot,
                     headTree: current.headTree, headCommit: current.headCommit,
                     beforeIndexTree: previous.indexTree, afterIndexTree: current.indexTree,
-                    kind: details?.kind ?? "observedIndexChange", uri: details?.uri,
-                    uris: details?.uris, view: details?.view,
+                    kind: "observedIndexChange",
+                    view: details?.kind === "observedIndexChange" ? details.view : undefined,
                     recordedAt: new Date().toISOString(),
                 });
                 state.entries = state.entries.slice(-STAGE_TRANSACTION_HISTORY_LIMIT);
+            }
+
+            // A Git notification (even in another window) can win the save
+            // race. Never relabel an earlier no-op or a later unrelated add
+            // with our file and viewport. Found and fixed by GPT-6.3 Astra.
+            if (details?.kind === "betterGitStage" && !suppressed) {
+                const latest = state.entries[findLastMatchingIndex(state.entries, entry => entry.repoRoot === repoRoot)];
+                if (!latest || !sameHead(latest, current) || latest.afterIndexTree !== current.indexTree) { return current; }
+                const before = details.prepared;
+                if (before && (!sameHead(before, current) || before.indexTree === current.indexTree ||
+                    await stagePathScope({ ...latest, uri: details.uri, uris: details.uris }) === "unrelated")) {
+                    return current;
+                }
+                latest.kind = details.kind;
+                latest.uri = details.uri ?? latest.uri;
+                latest.uris = details.uris ?? latest.uris;
+                latest.view = details.view ?? latest.view;
             }
             return current;
         });
@@ -318,7 +328,7 @@ export class StageTransactionStore {
                     headTree: transaction.headTree, headCommit: transaction.headCommit,
                     indexTree: transaction.beforeIndexTree,
                 });
-            } else {
+            } else if (status !== "mixed-stage") {
                 state.entries = state.entries.filter((entry) => entry.repoRoot !== transaction.repoRoot);
                 state.baselines = state.baselines.filter((entry) => entry.repoRoot !== transaction.repoRoot);
             }

@@ -33,8 +33,6 @@ async function main() {
 	let fakeCodexDirectory: string | undefined;
 	let fakeCodexPath: string | undefined;
 	let fakeCodexCapturePath: string | undefined;
-	let fakeClaudePath: string | undefined;
-	let fakeClaudeCapturePath: string | undefined;
 	try {
 		// The folder containing the Extension Manifest package.json
 		// Passed to `--extensionDevelopmentPath`
@@ -194,34 +192,6 @@ fs.writeFileSync(args[outputIndex + 1], JSON.stringify({ commitMessage: \`test: 
 		fs.chmodSync(fakeCodexPath, 0o755);
 		process.env.BGV_FAKE_CODEX_PATH = fakeCodexPath;
 		process.env.BGV_FAKE_CODEX_CAPTURE_PATH = fakeCodexCapturePath;
-		fakeClaudePath = path.join(fakeCodexDirectory, 'claude');
-		fakeClaudeCapturePath = path.join(fakeCodexDirectory, 'claude-capture.json');
-		fs.writeFileSync(
-			fakeClaudePath,
-			`#!/usr/bin/env node
-const fs = require('fs');
-const args = process.argv.slice(2);
-if (args.includes('--input-format')) {
- require('readline').createInterface({input:process.stdin}).on('line',line=>{
-  const m=JSON.parse(line);
-  console.log(JSON.stringify({type:'control_response',response:{subtype:'success',request_id:m.request_id,response:{models:[{value:'opus',resolvedModel:'claude-opus-5-5',displayName:'Opus 5.5',supportsEffort:true,supportedEffortLevels:['low']}]}}}));
- });
-} else {
-const prompt = fs.readFileSync(0, 'utf8');
-fs.writeFileSync(
-	process.env.BGV_FAKE_CLAUDE_CAPTURE_PATH,
-	JSON.stringify({ args, cwd: process.cwd(), prompt })
-);
-const scope = prompt.includes('The scope is staged.') ? 'staged' : 'working';
-process.stdout.write(JSON.stringify({
-	structured_output: { commitMessage: \`test: generated \${scope} message with Claude\` }
-}));
-}
-`
-		);
-		fs.chmodSync(fakeClaudePath, 0o755);
-		process.env.BGV_FAKE_CLAUDE_PATH = fakeClaudePath;
-		process.env.BGV_FAKE_CLAUDE_CAPTURE_PATH = fakeClaudeCapturePath;
 		}
 
 		// Download VS Code, unzip it and run the integration tests against the fixture workspace.
@@ -257,8 +227,6 @@ process.stdout.write(JSON.stringify({
         delete process.env.BGV_OUTER_WRAP_AFTER_FIXTURE_PATH;
 		delete process.env.BGV_FAKE_CODEX_PATH;
 		delete process.env.BGV_FAKE_CODEX_CAPTURE_PATH;
-		delete process.env.BGV_FAKE_CLAUDE_PATH;
-		delete process.env.BGV_FAKE_CLAUDE_CAPTURE_PATH;
 		delete process.env.BGV_TEST_USER_DATA_PATH;
 		if (fixturePath) {
 			for (const worktreePath of [
