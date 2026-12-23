@@ -1,4 +1,4 @@
-// Build the macOS scroll and display workers into the extension's existing dist artifact directory.
+// Build the macOS scroll, display and keyboard workers into the extension's existing dist artifact directory.
 // Users run the bundled binaries; they never need Swift/Xcode installed. Other platforms do not use it.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
@@ -7,6 +7,7 @@ if (process.platform === 'darwin') {
     const dist = fileURLToPath(new URL('../dist/', import.meta.url));
     build("scmReviewScroll", "scm-review-scroll");
     build("displayMonitor", "display-monitor");
+    build("reviewKeyMonitor", "review-key-monitor");
 
     function build(name, executable) {
         const source = fileURLToPath(new URL(`../src/native/${name}.swift`, import.meta.url));

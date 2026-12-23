@@ -1,9 +1,8 @@
 // Modifier-mode and native physical-key protocol checks; pacing must preserve Shift-release and batch release.
 import * as assert from "assert";
 import { EventEmitter } from "events";
-import * as vm from "vm";
 import { KeyboardReviewGesture, KeyboardReviewMode, ReviewKeyState } from "../../keyboardReviewGesture";
-import { MacReviewKeyMonitor, parseReviewKeyState, REVIEW_KEY_MONITOR_SCRIPT } from "../../macReviewKeyMonitor";
+import { MacReviewKeyMonitor, parseReviewKeyState } from "../../macReviewKeyMonitor";
 import { MonitorProcess } from "../../macKeyReleaseMonitor";
 
 const keys = (option = false, shift = false, navigation = false, usedShift = false): ReviewKeyState =>
@@ -88,27 +87,12 @@ suite("Keyboard modifier cycle and release", () => {
             assert.strictEqual(parseReviewKeyState(value), undefined);
         }
     });
-    test("native sampler tracks a navigation key after both modifiers are released", () => {
-        const frames = [new Set([58]), new Set([58, 56]), new Set([58, 56, 7]), new Set([7]), new Set<number>()];
-        let frame = 0; const output: string[] = []; const stop = new Error("end");
-        const dollar: any = {
-            CGEventSourceKeyState: (_: number, key: number) => frames[frame].has(key), getppid: () => 123,
-            CGEventSourceCounterForEventType: () => frame >= 2 ? 1 : 0,
-            NSFileHandle: { fileHandleWithStandardOutput: { writeData: (data: string) => output.push(data) } },
-            NSString: { alloc: { initWithUTF8String: (line: string) => ({ dataUsingEncoding: () => line }) } },
-        };
-        const scope: any = { $: dollar, ObjC: { import: () => undefined, bindFunction: () => undefined },
-            delay: () => { if (++frame === frames.length) { throw stop; } } };
-        vm.createContext(scope); vm.runInContext(REVIEW_KEY_MONITOR_SCRIPT, scope);
-        assert.throws(() => scope.run(["123"]), error => error === stop);
-        assert.ok(output.includes("state 0 0 1 1 2\n"));
-        assert.strictEqual(output.at(-1), "state 0 0 0 0 0\n");
-    });
     test("monitor kills only its child on blur/dispose, ignores late output and cancels on malformed output", () => {
         const children: (EventEmitter & { stdout: EventEmitter; kills: number })[] = [];
         const events: ReviewKeyState[] = []; let resets = 0;
-        const monitor = new MacReviewKeyMonitor(state => events.push(state), () => resets++, () => undefined, {
-            platform: "darwin", spawn: () => {
+        const monitor = new MacReviewKeyMonitor("/extension/dist/review-key-monitor", state => events.push(state), () => resets++, () => undefined, {
+            platform: "darwin", spawn: (file, args) => {
+                assert.deepStrictEqual([file, ...args], ["/extension/dist/review-key-monitor", "review", String(process.pid)]);
                 const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), kills: 0,
                     kill() { this.kills++; } }); children.push(child); return child as unknown as MonitorProcess;
             },
@@ -124,7 +108,7 @@ suite("Keyboard modifier cycle and release", () => {
         const children: (EventEmitter & { stdout: EventEmitter; kills: number })[] = [];
         const events: string[] = []; let resets = 0;
         const gesture = new KeyboardReviewGesture(mode => events.push(mode), () => events.push("finish"));
-        const monitor = new MacReviewKeyMonitor(state => gesture.sample(state), () => {
+        const monitor = new MacReviewKeyMonitor("helper", state => gesture.sample(state), () => {
             resets++; gesture.reset();
         }, () => undefined, { platform: "darwin", spawn: () => {
             const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), kills: 0,
@@ -146,7 +130,7 @@ suite("Keyboard modifier cycle and release", () => {
     test("a stopped reader can restart on a same-focus event and rejects its predecessor's late output", () => {
         const children: (EventEmitter & { stdout: EventEmitter; kills: number })[] = [];
         const states: ReviewKeyState[] = []; const logs: string[] = [];
-        const monitor = new MacReviewKeyMonitor(state => states.push(state), () => undefined,
+        const monitor = new MacReviewKeyMonitor("helper", state => states.push(state), () => undefined,
             message => logs.push(message), { platform: "darwin", spawn: () => {
                 const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), kills: 0,
                     kill() { this.kills++; } }); children.push(child); return child as unknown as MonitorProcess;

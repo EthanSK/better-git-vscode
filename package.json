@@ -2,7 +2,7 @@
   "name": "better-git-vscode",
   "displayName": "Better Git VS Code",
   "description": "Fast, keyboard-driven Git change review in VS Code.",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "icon": "src/icon.png",
   "engines": {
     "vscode": "^1.83.0"
@@ -280,6 +280,11 @@
           "type": "string",
           "default": "🔥🔥",
           "description": "The badge shown on the file you're currently reviewing, in the Source Control panel (and Explorer/tabs). Max 2 characters — an emoji renders in colour and is the most visible option (the Source Control panel ignores decoration colours). Default is double fire 🔥🔥. Loud choices: 🔥 🔴 🚨 🟥 ❗ ⭐ 👉. Tip: two emoji (e.g. 🔥🔥) is allowed and renders a bit wider. Set to empty to disable the badge."
+        },
+        "better-git-vscode.changedMarkIndicator": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show ⚠️ instead of 💥💥 if a file changes after you mark it. Releasing still stages the latest version."
         },
         "better-git-vscode.navigationHands": {
           "type": "string",

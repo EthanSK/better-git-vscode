@@ -1234,6 +1234,69 @@ suite('SCM change navigation E2E', () => {
 		});
 	}
 
+	// A clipboard write followed by a plain-text restore can still erase images or rich text.
+	// Compare only the native change counter in this isolated host. — GPT-6.3 Astra
+	const clipboardRevision = () => process.platform === 'darwin' ? execFileSync('/usr/bin/osascript',
+		['-l', 'JavaScript', '-e', 'ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.changeCount'],
+		{ encoding: 'utf8', timeout: 5000 }).trim() : undefined;
+
+	test('review path keeps the clipboard for ordinary editors and Better Git image opens', async () => {
+		const image = wsUri('committed/image.png');
+		const start = 'committed/a.txt';
+		write(start, 'start');
+		fs.writeFileSync(image.fsPath, Buffer.from(
+			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64'));
+		await refreshUntil(() => isUntracked(start) && inWorkingTree('committed/image.png', 5), 'text and image');
+		const before = clipboardRevision();
+		await openPlainAt('committed/mod_a.txt', 0);
+		await extensionApi.whenReviewDecorationSettled();
+		assert.strictEqual(clipboardRevision(), before, 'an unchanged editor must not use Copy Path');
+		await openPlainAt(start, 0);
+		await vscode.commands.executeCommand('better-git-vscode.next-changed-file');
+		await poll(() => extensionApi.getCurrentReviewUri() === image.toString(), 'Better Git opened the image comparison');
+		await extensionApi.whenReviewDecorationSettled();
+		assert.strictEqual(clipboardRevision(), before, 'Better Git already knows the image it opened');
+		await sleep(300); // Allow the media preview to load before fixture teardown.
+	});
+
+	test('review path never borrows a same-name image from another tab or folder', async () => {
+		const a = wsUri('committed/image.png');
+		const b = wsUri('other/image.png');
+		fs.mkdirSync(path.dirname(b.fsPath));
+		fs.copyFileSync(a.fsPath, b.fsPath);
+		git('add other/image.png');
+		git('commit -m "two identically named images"');
+		const bytes = Buffer.from(
+			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64');
+		fs.writeFileSync(a.fsPath, bytes);
+		await refreshUntil(() => inWorkingTree('committed/image.png', 5), 'one changed image');
+		const tree = git('write-tree');
+		// A clean image with the exact same tab title as the sole changed image.
+		await vscode.commands.executeCommand('vscode.diff', toGitUri(b, '~'), b, 'image.png (Working Tree)');
+		await vscode.commands.executeCommand('workbench.action.keepEditor');
+		await sleep(300);
+		await extensionApi.whenReviewDecorationSettled();
+		assert.notStrictEqual(extensionApi.getCurrentReviewUri(), a.toString());
+		await vscode.commands.executeCommand('better-git-vscode.stage-current-file');
+		await extensionApi.whenStageTransactionsSettled();
+		assert.strictEqual(git('write-tree'), tree, 'a same-name sibling is never staged');
+
+		fs.writeFileSync(b.fsPath, bytes);
+		await refreshUntil(() => inWorkingTree('other/image.png', 5), 'two changed images');
+		for (const uri of [a, b, a]) {
+			await vscode.commands.executeCommand('git.openChange', uri);
+			await vscode.commands.executeCommand('workbench.action.keepEditor');
+			await poll(() => extensionApi.getCurrentReviewUri() === uri.toString(), 'same-name comparison ' + uri.fsPath);
+			await sleep(300);
+		}
+		await vscode.commands.executeCommand('better-git-vscode.stage-current-file');
+		await extensionApi.whenStageTransactionsSettled();
+		assert.strictEqual(git('diff --cached --name-only'), 'committed/image.png');
+		await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+		assert.strictEqual(git('write-tree'), tree);
+		await sleep(300);
+	});
+
 	test('current-review badges distinguish image Git states and rapid tab switches', async () => {
 		const imageB = Buffer.from(
 			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==',
@@ -1268,18 +1331,16 @@ suite('SCM change navigation E2E', () => {
 			);
 		};
 
-		const clipboardBefore = await vscode.env.clipboard.readText();
-		const clipboardGuard = 'BETTER_GIT_IMAGE_BADGE_CLIPBOARD_GUARD';
-		try {
-			// Modified tracked image: VS Code 1.135 exposes this comparison with no public Tab input/resource.
-			// The workbench-path fallback must resolve it without changing Ethan's clipboard.
-			await vscode.env.clipboard.writeText(clipboardGuard);
+		{
+			// Modified tracked image. When VS Code supplies no input, one manual Copy Path is allowed.
 			fs.writeFileSync(trackedUri.fsPath, imageB);
 			await refreshUntil(() => inWorkingTree(trackedRel, 5), 'modified image to appear in working tree');
 			await vscode.commands.executeCommand('git.openChange', trackedUri);
 			await expectFireBadge(trackedUri, 'modified image');
-			assert.ok(await vscode.env.clipboard.readText() === clipboardGuard,
-				'Clipboard changed during the image test; check for concurrent user input before attributing it to the extension');
+			// Manually opened comparisons may need Copy Path once. Public tab inputs never do.
+			const afterOpen = clipboardRevision();
+			await extensionApi.whenReviewDecorationSettled();
+			assert.strictEqual(clipboardRevision(), afterOpen, 'an identified tab has no second lookup');
 
 			// Staged modification.
 			git(`add ${trackedRel}`);
@@ -1362,8 +1423,7 @@ suite('SCM change navigation E2E', () => {
 			await expectFireBadge(renamedUri, 'renamed image', true);
 			assert.strictEqual(extensionApi.getReviewDecorationBadge(trackedUri), undefined);
 
-			// A rapid image -> text switch must leave the badge on the final active tab. This guards the async
-			// clipboard fallback from applying a stale image result after a newer text-editor event.
+			// A rapid image -> text switch must leave the badge on the final active tab.
 			await resetImageFixture();
 			fs.writeFileSync(trackedUri.fsPath, imageB);
 			const textRel = 'committed/mod_a.txt';
@@ -1388,12 +1448,6 @@ suite('SCM change navigation E2E', () => {
 			await vscode.commands.executeCommand('git.openChange', textUri);
 			await expectFireBadge(textUri, 'text diff after rapid image switch');
 			assert.strictEqual(extensionApi.getReviewDecorationBadge(trackedUri), undefined);
-		} finally {
-			// The host shares the system clipboard with Ethan. Never restore our
-			// older saved value over something he copied during this test.
-			if (await vscode.env.clipboard.readText() === clipboardGuard) {
-				await vscode.env.clipboard.writeText(clipboardBefore);
-			}
 		}
 	});
 
@@ -3772,12 +3826,18 @@ suite('SCM change navigation E2E', () => {
                 assert.strictEqual(git('diff --cached --name-only'),'');
                 await send('step',2);await poll(()=>activeTabPath()===wsUri(names[endpoint]).path,'wand detent');
                 assert.strictEqual(git('diff --cached --name-only'),'','navigation only marks; release owns staging');
+                if (mode === 'files' && direction === 'next') {
+                    write(names[start], 'saved while marked');
+                    await poll(() => badge(names[start]) === '⚠️', 'Wand batch warns after an external save');
+                    assert.strictEqual(badge(names[endpoint]), '💥💥');
+                }
                 // Deliberately deliver finish before an earlier heartbeat. It must
                 // wait for the gap instead of staging an incomplete gesture.
                 await send('finish',4);assert.strictEqual(git('diff --cached --name-only'),'');
                 await send('heartbeat',3);
                 const expected=(mode==='changes'?[names[start]]:[names[start],names[endpoint]]).sort().join('\n');
                 await poll(()=>git('diff --cached --name-only')===expected,'wand release exact index');
+                if (mode === 'files' && direction === 'next') { assert.strictEqual(git('show :wand_a.txt'), 'saved while marked'); }
                 await send('finish',4);assert.strictEqual(git('diff --cached --name-only'),expected,'duplicate release inert');
                 await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');assert.strictEqual(git('diff --cached --name-only'),'');
             }finally{await ext.update('confirmedUriHandlerExtensionIds',previous,vscode.ConfigurationTarget.Global);}
@@ -6755,6 +6815,77 @@ suite('SCM change navigation E2E', () => {
 		cancel: () => vscode.commands.executeCommand('better-git-vscode.cancel-keyboard-review'),
 	};
 	const badge = (rel: string) => extensionApi.getReviewDecorationBadge(wsUri(rel));
+
+	test('edited during review: deleting a marked file warns and cancelling keeps every working edit', async () => {
+		const rel = 'committed/mod_a.txt';
+		write(rel, 'version under review');
+		write('committed/zz.txt', 'preview');
+		await refreshUntil(() => inWorkingTree(rel, 5) && isUntracked('committed/zz.txt'), 'deletion fixture');
+		await extensionApi.whenStageTransactionsSettled();
+		const before = git('write-tree');
+		await openWorkingDiffAt(rel, 0);
+		await focusIsolatedTestWindow();
+		try {
+			await keyboardReview.begin('next');
+			// The first step can enter the modified hunk. Only passing it marks this file.
+			assert.strictEqual(badge(rel), '👀');
+			for (let n = 0; n < 3 && badge(rel) === '👀'; n++) {
+				await keyboardReview.step('next');
+			}
+			await expectActiveTab('committed/zz.txt');
+			assert.deepStrictEqual([badge(rel), badge('committed/zz.txt')], ['💥💥', '👀']);
+			fs.unlinkSync(wsUri(rel).fsPath);
+			await poll(() => badge(rel) === '⚠️', 'warning on deleted file');
+		} finally { await keyboardReview.cancel(); }
+		assert.notStrictEqual(badge(rel), '⚠️');
+		assert.strictEqual(git('write-tree'), before);
+		assert.ok(!fs.existsSync(wsUri(rel).fsPath));
+	});
+
+	for (const source of ['keyboard', 'corsair', 'razer'] as const) {
+		test(`edited during review: ${source} warns only for the changed mark, stages the latest file and undoes once`, async () => {
+			const names = ['held_a.txt', 'held_b.txt', 'held_c.txt'];
+			for (const name of names) { write(name, name); }
+			await refreshUntil(() => names.every(isUntracked), 'three changes for the pending review');
+			await extensionApi.whenStageTransactionsSettled();
+			const baseline = git('write-tree');
+			await openPlainAt(names[0], 0);
+			await focusIsolatedTestWindow();
+			const hold = { source, direction: 'next', initialMode: 'changes' };
+			try {
+				if (source === 'keyboard') {
+					await keyboardReview.begin('next');
+					await keyboardReview.step('next');
+					await keyboardReview.step('next');
+				} else {
+					await vscode.commands.executeCommand('better-git-vscode.begin-mouse-navigation-hold', hold);
+					await vscode.commands.executeCommand('better-git-vscode.stage-hold-ready', source);
+					for (let n = 0; n < 2; n++) {
+						await vscode.commands.executeCommand('better-git-vscode.navigate-mouse-stage-preview', source, 'next');
+					}
+				}
+				await expectActiveTab(names[2]);
+				assert.deepStrictEqual(names.map(badge), ['💥💥', '💥💥', '👀']);
+				// An agent can save by replacing the file while the reviewer is two files further on.
+				fs.renameSync(write('held_tmp.txt', 'new version').fsPath, wsUri(names[0]).fsPath);
+				await poll(() => badge(names[0]) === '⚠️', 'external edit to a marked file to show its warning');
+				assert.deepStrictEqual(names.map(badge), ['⚠️', '💥💥', '👀']);
+				assert.strictEqual(git('write-tree'), baseline, 'the warning never stages');
+				if (source === 'keyboard') { await keyboardReview.finish(); }
+				else { await vscode.commands.executeCommand('better-git-vscode.finish-mouse-navigation-hold', hold); }
+				await extensionApi.whenStageTransactionsSettled();
+				assert.strictEqual(git('diff --cached --name-only'), names.slice(0, 2).join('\n'));
+				assert.strictEqual(git('show :held_a.txt'), 'new version');
+				await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+				assert.strictEqual(git('write-tree'), baseline);
+				assert.strictEqual(fs.readFileSync(wsUri(names[0]).fsPath, 'utf8'), 'new version');
+				assert.ok(!names.some(name => badge(name) === '⚠️'));
+			} finally {
+				if (source === 'keyboard') { await keyboardReview.cancel(); }
+				else { await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-navigation-hold', source); }
+			}
+		});
+	}
 
 	for (const direction of ['next', 'previous'] as const) {
         test(`keyboard review legacy shifted ${direction} shortcut still stages immediately without toggling`, async () => {

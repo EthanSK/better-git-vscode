@@ -1,10 +1,7 @@
+// The helper's own request handling is covered in stageTransactionReviewKeyHelper.test.ts.
 import * as assert from "assert";
-import { runInNewContext } from "vm";
 import {
     ALLOWED_KEY_CODES,
-    KEY_RELEASE_MONITOR_ARGUMENTS,
-    KEY_RELEASE_MONITOR_EXECUTABLE,
-    KEY_RELEASE_MONITOR_SCRIPT,
     KEY_RELEASE_REQUEST_TIMEOUT_MS,
     KEY_RELEASE_SPAWN_RETRY_MS,
     MacKeyReleaseMonitor,
@@ -14,7 +11,9 @@ import { KeyReleaseOutcome } from "../../keyboardStageRepeatGuard";
 
 type Listener = (...args: unknown[]) => void;
 
-// Stand-in for the osascript child: records stdin writes and lets a test emit stdout lines or exit.
+const HELPER = "/extension/dist/review-key-monitor";
+
+// Stand-in for the helper process: records stdin writes and lets a test emit stdout lines or exit.
 class FakeProcess implements MonitorProcess {
     readonly writes: string[] = [];
     killed = 0;
@@ -47,6 +46,7 @@ const createMonitor = (options: { platform?: NodeJS.Platform; spawnError?: Error
     const log: string[] = [];
     const warnings: string[] = [];
     const monitor = new MacKeyReleaseMonitor({
+        executable: HELPER,
         platform: options.platform ?? "darwin",
         spawn: (file, args, spawnOptions) => {
             spawnCalls.push({ file, args, options: spawnOptions });
@@ -71,21 +71,16 @@ const settled = async (promise: Promise<KeyReleaseOutcome>): Promise<KeyReleaseO
 };
 
 suite("macOS key-release monitor", () => {
-    test("allowlists exactly the four physical stage key codes on both sides of the pipe", () => {
+    test("allowlists exactly the four physical stage key codes", () => {
         assert.deepStrictEqual([...ALLOWED_KEY_CODES].sort((a, b) => a - b), [6, 7, 43, 47]);
-        assert.ok(KEY_RELEASE_MONITOR_SCRIPT.includes("var allowed = [6, 7, 43, 47];"));
-        assert.ok(KEY_RELEASE_MONITOR_SCRIPT.includes("CGEventSourceKeyState"));
-        assert.ok(!/\$\{|`|\bsh\b|\/bin\/(?:ba)?sh|do shell script/.test(KEY_RELEASE_MONITOR_SCRIPT), "the script must never reach a shell");
-        assert.strictEqual(KEY_RELEASE_MONITOR_EXECUTABLE, "/usr/bin/osascript");
-        assert.deepStrictEqual([...KEY_RELEASE_MONITOR_ARGUMENTS], ["-l", "JavaScript", "-e"]);
     });
 
-    test("spawns the hardcoded osascript JXA monitor once, shell-free, and reuses it across holds", async () => {
+    test("spawns the bundled helper once, shell-free, and reuses it across holds", async () => {
         const { monitor, processes, spawnCalls } = createMonitor();
         const first = monitor.watchRelease(7);
         assert.strictEqual(spawnCalls.length, 1);
-        assert.strictEqual(spawnCalls[0].file, "/usr/bin/osascript");
-        assert.deepStrictEqual(spawnCalls[0].args, ["-l", "JavaScript", "-e", KEY_RELEASE_MONITOR_SCRIPT]);
+        assert.strictEqual(spawnCalls[0].file, HELPER);
+        assert.deepStrictEqual(spawnCalls[0].args, ["release"]);
         assert.deepStrictEqual(spawnCalls[0].options, { stdio: ["pipe", "pipe", "ignore"] });
         assert.deepStrictEqual(processes[0].writes, ["1 7\n"]);
         assert.strictEqual(await settled(first), "pending");
@@ -125,12 +120,11 @@ suite("macOS key-release monitor", () => {
         assert.strictEqual(await stillPending, "released");
     });
 
-    test("an unavailable key-state API warns once and disables retries for the cooldown", async () => {
+    test("a missing helper warns once and disables retries for the cooldown", async () => {
         const { monitor, processes, spawnCalls, warnings, advance } = createMonitor();
         const first = monitor.watchRelease(7);
-        processes[0].emitStdout("unavailable\n");
+        processes[0].emitError(new Error("spawn ENOENT"));
         assert.strictEqual(await first, "failed");
-        assert.strictEqual(processes[0].killed, 1);
         assert.strictEqual(warnings.length, 1);
         assert.strictEqual(await monitor.watchRelease(7), "failed");
         assert.strictEqual(spawnCalls.length, 1, "no respawn inside the cooldown");
@@ -227,79 +221,5 @@ suite("macOS key-release monitor", () => {
         assert.strictEqual(disposed.processes[0].killed, 1);
         assert.strictEqual(await disposed.monitor.watchRelease(7), "failed");
         assert.strictEqual(disposed.spawnCalls.length, 1);
-    });
-
-    // The JXA source is plain JavaScript; run it against a stubbed ObjC bridge to prove the request protocol,
-    // the in-script allowlist, the polling loop and EOF handling without launching osascript.
-    const runScript = (options: {
-        stdinChunks: string[];
-        keyDownPolls: Record<number, number>; // how many polls report the key still down
-        bindFunctionThrows?: boolean;
-        keyStateAvailable?: boolean;
-        clockStepMs?: number;
-    }) => {
-        const output: string[] = [];
-        const polls: number[] = [];
-        let now = 0;
-        const remainingDown = { ...options.keyDownPolls };
-        const chunks = [...options.stdinChunks];
-        const sandbox = {
-            ObjC: {
-                import: () => undefined,
-                bindFunction: () => { if (options.bindFunctionThrows) { throw new Error("no bridge"); } },
-                unwrap: (value: unknown) => value,
-            },
-            $: {
-                NSFileHandle: {
-                    fileHandleWithStandardInput: { get availableData() { return chunks.length ? chunks.shift()! : ""; } },
-                    fileHandleWithStandardOutput: { writeData: (data: string) => { output.push(data); } },
-                },
-                NSString: {
-                    alloc: {
-                        initWithUTF8String: (text: string) => ({ dataUsingEncoding: (encoding: number) => { assert.strictEqual(encoding, 4); return text; } }),
-                        initWithDataEncoding: (data: string, encoding: number) => { assert.strictEqual(encoding, 4); return data; },
-                    },
-                },
-                ...(options.keyStateAvailable === false ? {} : {
-                    CGEventSourceKeyState: (state: number, keyCode: number) => {
-                        assert.strictEqual(state, 0, "combined session state");
-                        polls.push(keyCode);
-                        const left = remainingDown[keyCode] ?? 0;
-                        remainingDown[keyCode] = left - 1;
-                        return left > 0;
-                    },
-                }),
-            },
-            delay: (seconds: number) => { assert.strictEqual(seconds, 0.01); now += options.clockStepMs ?? 10; },
-            Date: { now: () => now },
-        };
-        runInNewContext(KEY_RELEASE_MONITOR_SCRIPT + "\nrun();", sandbox);
-        return { output, polls };
-    };
-
-    test("script: answers each request by id after polling the key until it is up, then exits on EOF", () => {
-        const { output, polls } = runScript({ stdinChunks: ["1 7\n", "2 4", "7\n"], keyDownPolls: { 7: 3, 47: 0 } });
-        assert.deepStrictEqual(output, ["released 1\n", "released 2\n"]);
-        assert.deepStrictEqual(polls, [7, 7, 7, 7, 47]);
-    });
-
-    test("script: rejects codes outside the allowlist and malformed lines without polling", () => {
-        const { output, polls } = runScript({
-            stdinChunks: ["3 56\n", "x 7\n", "4 7 extra\n", "5 6\n"], keyDownPolls: { 6: 0 },
-        });
-        assert.deepStrictEqual(output, ["rejected 3\n", "invalid\n", "invalid\n", "released 5\n"]);
-        assert.deepStrictEqual(polls, [6]);
-    });
-
-    test("script: reports a timeout instead of a release when the key stays down past the polling limit", () => {
-        const { output } = runScript({ stdinChunks: ["9 43\n"], keyDownPolls: { 43: Number.MAX_SAFE_INTEGER }, clockStepMs: 1000 });
-        assert.deepStrictEqual(output, ["timeout 9\n"]);
-    });
-
-    test("script: survives a failed explicit binding and reports an unavailable key-state API", () => {
-        const bound = runScript({ stdinChunks: ["1 7\n"], keyDownPolls: { 7: 0 }, bindFunctionThrows: true });
-        assert.deepStrictEqual(bound.output, ["released 1\n"]);
-        const missing = runScript({ stdinChunks: ["1 7\n"], keyDownPolls: {}, keyStateAvailable: false });
-        assert.deepStrictEqual(missing.output, ["unavailable\n"]);
     });
 });

@@ -407,6 +407,16 @@ try {
                 await request('command',{command:'better-git-vscode.navigate-mouse-stage-preview',args:[source,direction]});
             }
             assert.equal((await request('badge',{repo:1,file:names[2]})).value,'👀','review reaches its excluded preview');
+            // Inspect the rendered Source Control row, including a save from outside the editor. — GPT-6.3 Astra
+            const marked = path.join(roots[1], names[0]);
+            const prior = fs.readFileSync(marked, 'utf8');
+            const latest = `changed during ${source} ${direction}\n`;
+            await until(()=>badgePaint('💥',names[0]),Boolean,'review shows the starting mark');
+            fs.writeFileSync(marked,latest);
+            await until(()=>badgePaint('⚠️',names[0]),Boolean,'an edited mark has a visible warning');
+            assert.ok(await badgePaint('💥💥',names[1]),'the unchanged mark keeps its explosions');
+            assert.ok(await badgePaint('👀',names[2]),'the preview stays excluded');
+            await capture(`edited-before-release-${source}-${direction}`);
             await request('hold-stage',{repo:1});
             try {
                 await key(direction==='next'?18:19,source==='corsair'?6:12);
@@ -418,10 +428,13 @@ try {
             } finally { fs.writeFileSync(path.join(root,'release-stage'),'release'); }
             await request('stage-settled');
             assert.equal(git(roots[1],'diff','--cached','--name-only').trim(),[...names.slice(0,2),'staged.txt'].sort().join('\n'));
+            assert.equal(git(roots[1],'show',':'+names[0]),latest,'release stages the latest bytes');
             for (const file of names) { assert.notEqual((await request('badge',{repo:1,file})).value,'⏳','completion clears progress'); }
             await capture(`staging-complete-${source}-${direction}`);
             await key(16); await request('stage-settled');
             assert.deepEqual(roots.map(repo=>git(repo,'status','--porcelain=v1')),baseline,'one real Undo restores the exact marked set');
+            assert.equal(fs.readFileSync(marked,'utf8'),latest,'Undo keeps the external edit');
+            fs.writeFileSync(marked,prior);
         }
         fs.writeFileSync(path.join(evidence,'staging-progress-proof.json'),JSON.stringify({passed:4,physicalInput:false,
             scope:'Actual release/Undo workbench keybindings and painted SCM badges; controlled Git wait, no production review'},null,2));
@@ -1815,14 +1828,20 @@ try {
         console.log('BETTER_GIT_ORIGIN_APP_ORDER_VERIFIED');
         await request('config', { settings: { worktreeLinkReturnFocus: false, worktreeLinkReturnApp: '' } });
     } else if (!testLinkOnly) {
-    // Native keyboard input exercises the mouse protocol's readiness/clear/release
-    // command path. Physical mouse hardware itself is outside this harness.
+    // Use the real down, ready and cancel-only chords. F15 by itself is a terminal tail and must
+    // never clear a fresh hold. The old fixture sent readiness with no owner. — GPT-6.3 Astra
+    const beforeCancel = git(roots[1], 'write-tree');
+    await key('F13', 'F13', 124, 6);
     await key('F20', 'F20', 131, 7);
     await until(() => request('state'), state => state.badge === '💥💥', 'hold readiness badge');
     await pause(150);
     await capture('hold-ready');
     await key('F15', 'F15', 126, 7);
-    await until(() => request('state'), state => state.badge === '🔥🔥', 'hold release clears readiness');
+    assert.equal((await request('state')).badge, '💥💥', 'a terminal tail cannot end a live hold');
+    await key('F14', 'F14', 125, 7);
+    await key('F15', 'F15', 126, 7);
+    await until(() => request('state'), state => state.badge === '🔥🔥', 'explicit cancellation clears readiness');
+    assert.equal(git(roots[1], 'write-tree'), beforeCancel);
     // Modifier-only review feeds the exact native state interpreter in this isolated host; renderer keys
     // exercise the real legacy keybindings/navigation. OS input-posting permission is not required or claimed.
     if (testKeyboardRepeat) {

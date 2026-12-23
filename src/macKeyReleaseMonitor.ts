@@ -4,68 +4,26 @@ import { KeyReleaseMonitor, KeyReleaseOutcome, PHYSICAL_STAGE_KEY_CODES } from "
 // Exact physical key-release signal for the keyboard stage-and-advance repeat guard (macOS only).
 //
 // VS Code's extension API exposes no key-up event, but the window server's combined session key state is
-// readable through CoreGraphics' CGEventSourceKeyState. One /usr/bin/osascript JXA child polls it. The child
+// readable through CoreGraphics' CGEventSourceKeyState. One bundled native child polls it
+// (native/reviewKeyMonitor.swift; it was an osascript child before). The child
 // is spawned lazily on the first tagged keyboard press and then kept alive, blocked on stdin, so later holds
-// pay no ~100 ms interpreter start-up: a release is observed within one 10 ms poll, which is what lets a
+// pay no process start-up: a release is observed within one 10 ms poll, which is what lets a
 // fresh press immediately after a release run instead of being swallowed by a still-starting monitor. While
 // idle it consumes no CPU. Requests are `<id> <keyCode>\n` lines and answers are `released <id>` /
 // `timeout <id>` / `rejected <id>` lines; the id keeps a late answer from ever satisfying a newer request.
+// — Claude Opus 5.6
 //
-// Safety: the script is a hardcoded constant, the executable is an absolute path, there is no shell, and both
+// Safety: the executable is an absolute path inside this extension, there is no shell, and both
 // sides allowlist the four virtual key codes (Z=6, X=7, comma=43, period=47). Nothing user-controlled reaches
 // the child except an integer that the allowlist already validated.
 
 export const ALLOWED_KEY_CODES: readonly number[] = Object.freeze(Object.values(PHYSICAL_STAGE_KEY_CODES));
-export const KEY_RELEASE_MONITOR_EXECUTABLE = "/usr/bin/osascript";
-export const KEY_RELEASE_MONITOR_ARGUMENTS: readonly string[] = Object.freeze(["-l", "JavaScript", "-e"]);
-// Longer than the script's own 15 s polling limit, so a live child always answers first and a silent one is
+export const KEY_RELEASE_MONITOR_ARGUMENTS: readonly string[] = Object.freeze(["release"]);
+// Longer than the helper's own 15 s polling limit, so a live child always answers first and a silent one is
 // treated as broken and restarted.
 export const KEY_RELEASE_REQUEST_TIMEOUT_MS = 20_000;
 // After a spawn failure, do not retry on every press; the guard's fallback covers the interval.
 export const KEY_RELEASE_SPAWN_RETRY_MS = 30_000;
-
-// Kept free of template-literal syntax so it can also be exercised as plain JavaScript in unit tests with a
-// stubbed ObjC bridge. `delay` and `ObjC`/`$` are JXA globals under osascript.
-export const KEY_RELEASE_MONITOR_SCRIPT = `
-ObjC.import('Foundation');
-ObjC.import('CoreGraphics');
-function run() {
-    var input = $.NSFileHandle.fileHandleWithStandardInput;
-    var output = $.NSFileHandle.fileHandleWithStandardOutput;
-    var write = function (line) {
-        output.writeData($.NSString.alloc.initWithUTF8String(line + '\\n').dataUsingEncoding(4));
-    };
-    try { ObjC.bindFunction('CGEventSourceKeyState', ['bool', ['int', 'unsigned short']]); } catch (error) {}
-    var available = false;
-    try { available = typeof $.CGEventSourceKeyState === 'function'; } catch (error) {}
-    if (!available) { write('unavailable'); return; }
-    var allowed = [6, 7, 43, 47];
-    var buffer = '';
-    while (true) {
-        var data = input.availableData;
-        if (Number(data.length) === 0) { return; }
-        buffer += ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, 4));
-        var newline = buffer.indexOf('\\n');
-        while (newline !== -1) {
-            var line = buffer.slice(0, newline);
-            buffer = buffer.slice(newline + 1);
-            newline = buffer.indexOf('\\n');
-            var match = /^([0-9]{1,9}) ([0-9]{1,3})$/.exec(line);
-            if (!match) { write('invalid'); continue; }
-            var id = match[1];
-            var keyCode = Number(match[2]);
-            if (allowed.indexOf(keyCode) === -1) { write('rejected ' + id); continue; }
-            var deadline = Date.now() + 15000;
-            var released = false;
-            while (Date.now() < deadline) {
-                if (!$.CGEventSourceKeyState(0, keyCode)) { released = true; break; }
-                delay(0.01);
-            }
-            write((released ? 'released ' : 'timeout ') + id);
-        }
-    }
-}
-`;
 
 // The subset of Node's ChildProcess the monitor relies on, so tests can inject a fake process.
 export interface MonitorProcess {
@@ -82,6 +40,7 @@ export type MonitorSpawn = (
 ) => MonitorProcess;
 
 export interface MacKeyReleaseMonitorOptions {
+    executable: string; // Absolute path of the bundled review-key-monitor helper.
     platform?: NodeJS.Platform;
     spawn?: MonitorSpawn;
     now?: () => number;
@@ -108,6 +67,7 @@ export class MacKeyReleaseMonitor implements KeyReleaseMonitor {
     private disposed = false;
     private lastSpawnFailureAt: number | undefined;
     private warned = false;
+    private readonly executable: string;
     private readonly platform: NodeJS.Platform;
     private readonly spawn: MonitorSpawn;
     private readonly now: () => number;
@@ -117,7 +77,8 @@ export class MacKeyReleaseMonitor implements KeyReleaseMonitor {
     private readonly log: (message: string) => void;
     private readonly warn: (message: string) => void;
 
-    constructor(options: MacKeyReleaseMonitorOptions = {}) {
+    constructor(options: MacKeyReleaseMonitorOptions) {
+        this.executable = options.executable;
         this.platform = options.platform ?? process.platform;
         this.spawn = options.spawn ?? defaultSpawn;
         this.now = options.now ?? (() => Date.now());
@@ -171,11 +132,7 @@ export class MacKeyReleaseMonitor implements KeyReleaseMonitor {
         }
         let child: MonitorProcess;
         try {
-            child = this.spawn(
-                KEY_RELEASE_MONITOR_EXECUTABLE,
-                [...KEY_RELEASE_MONITOR_ARGUMENTS, KEY_RELEASE_MONITOR_SCRIPT],
-                { stdio: ["pipe", "pipe", "ignore"] }
-            );
+            child = this.spawn(this.executable, KEY_RELEASE_MONITOR_ARGUMENTS, { stdio: ["pipe", "pipe", "ignore"] });
         } catch (error) {
             this.recordSpawnFailure(`spawn threw: ${String(error)}`);
             return undefined;
@@ -196,10 +153,10 @@ export class MacKeyReleaseMonitor implements KeyReleaseMonitor {
             if (this.child === child && this.pending.size > 0) {
                 this.log(`Monitor exited (${String(code)}) with ${this.pending.size} request(s) pending.`);
             }
-            // A script error exits non-zero on every start; apply the cooldown so that does not cost one
-            // interpreter launch per key press. Exit 0 (stdin EOF) and signals (our own kill) may respawn at once.
+            // A broken helper exits non-zero on every start; apply the cooldown so that does not cost one
+            // process launch per key press. Exit 0 (stdin EOF) and signals (our own kill) may respawn at once.
             if (this.child === child && typeof code === "number" && code !== 0) {
-                this.recordSpawnFailure(`osascript exited with code ${code}`);
+                this.recordSpawnFailure(`it exited with code ${code}`);
             }
             this.onChildGone(child);
         });
@@ -224,18 +181,13 @@ export class MacKeyReleaseMonitor implements KeyReleaseMonitor {
             const line = this.stdoutBuffer.slice(0, newline).trim();
             this.stdoutBuffer = this.stdoutBuffer.slice(newline + 1);
             newline = this.stdoutBuffer.indexOf("\n");
-            const match = /^(released|timeout|rejected|invalid|unavailable)(?: (\d+))?$/.exec(line);
+            const match = /^(released|timeout|rejected|invalid)(?: (\d+))?$/.exec(line);
             if (!match) {
                 this.log(`Ignored unexpected monitor output: ${line}`);
                 continue;
             }
             const word = match[1];
             const idText: string | undefined = match[2];
-            if (word === "unavailable") {
-                this.recordSpawnFailure("CGEventSourceKeyState is not available to osascript");
-                this.terminateChild(child);
-                return;
-            }
             if (idText === undefined) {
                 this.log(`Monitor reported ${word} without a request id.`);
                 continue;

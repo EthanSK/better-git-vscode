@@ -44,6 +44,8 @@ On **macOS** you can collect several files as you review them, then stage them a
 
 In Source Control, files in the batch show 💥💥 and the file you are reviewing shows 👀. In Review changes mode, the file you are still looking at is left unstaged so you can carry on reviewing it. At the last file, go Next once more after its final change to include it too: its eyes become 💥💥. Previous works the same way at the first file. Everything stays pending until you let go. In Stage files mode, the file you are on is included. If the batch is empty when you let go, nothing is staged. Each new batch starts in Review changes mode.
 
+**⚠️** means a file in the batch changed after you marked it, for example because an AI agent edited or deleted it. Letting go still stages its latest version. The warning stays until you unmark the file or end the review. A save can trigger it even if the contents are identical. This also works with mouse and Magic Wand batches.
+
 To finish or cancel:
 
 - Press **Escape** to cancel the batch and return to where you started.
@@ -57,6 +59,8 @@ The batch works with either navigation-key pair and in Dvorak mode, and needs no
 On macOS, holding a Next / Previous key leaves at least 50 ms to look at each change after it opens. Repeats do not build up while a change is loading. Releasing and pressing again moves straight away; mouse and wand steps keep their existing timing.
 
 You can start a batch on deleted files, including deleted images with another version already staged. If VS Code hides which side an image comparison shows, Better Git first opens that same image's unstaged deletion preview, then starts review. This does not stage anything. A staged deletion with a recreated working file is never silently selected as that working file.
+
+VS Code sometimes hides the path of an image comparison. Better Git remembers the images it opens. If you open an unidentified comparison yourself, Better Git uses **Copy Path** to find the right file. This restores plain text but can replace a copied image or formatting. Ordinary editor switches leave the clipboard alone.
 
 On macOS, Next Change, Previous Change and Stage + Next keep room below the file you are looking at in Source Control. When fewer than roughly ten following files fit, Better Git scrolls the current file to the top of the visible file area, leaving room for the following files. The same behavior works during held Review changes (eyes mode) and Stage files (explosion mode). This changes only the pane's scroll position: it does not change the selected file, add files to the batch, or wait before accepting another navigation or release.
 
@@ -418,6 +422,7 @@ A few behaviours are configurable under **Settings → Better Git VS Code**:
 - **List vs Tree view** in Source Control (`better-git-vscode.treeView`).
 - Whether the Source Control panel opens on navigation (`shouldOpenScmView`).
 - The badge shown on the file you're currently reviewing (`currentFileBadge`, default 🔥🔥). Staged/index reviews show 🧯 instead, so they cannot be mistaken for unstaged changes. This includes text, image, binary and notebook reviews. Setting the badge to empty hides both; eyes and explosion mode retain their existing markers.
+- **Changed-while-held badge** — ⚠️ on a file that changed after you marked it for staging (`better-git-vscode.changedMarkIndicator`, default on).
 - Reviewing a staged file opens its Index diff directly, without asking Source Control to highlight its row.
 
 **Keep Staged Changes closed.** After staging in place, or staging the final file with Stage + Next or a held batch, Better Git keeps the same file and review position on its staged (Index) side. This prevents Source Control's Auto Reveal from expanding Staged Changes later for the leftover working-file view. Manual staged review still works.

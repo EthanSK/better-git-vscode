@@ -11,7 +11,8 @@ import * as vscode from "vscode";
 import * as fs from "fs";
 import * as path from "path";
 import { homedir } from "os";
-import { resolveWorkbenchFilePath } from "./workbenchFilePath";
+import { OpaqueTabFiles, resolveWorkbenchFilePath } from "./workbenchFilePath";
+import { fileStateOnDisk, MarkedFileChanges } from "./markedFileChanges";
 import { reviewDiffIsStaged } from "./gitReviewDiff";
 import { ReviewFilePosition, ReviewFilePositions } from "./reviewFilePositions";
 import { createReviewHostCapability } from "./reviewHostCapability";
@@ -241,6 +242,7 @@ const mouseHoldRequests = new Map<MouseReviewSource, MouseHoldRequest>();
 let latestMouseHoldRequest: MouseHoldRequest | undefined;
 let settleOpeningMouseHold: (link: vscode.Uri, ready: boolean) => Promise<void> = async () => undefined;
 let clearStageHoldFeedbackRequest: (source?: MouseReviewSource) => void = () => undefined;
+let recheckMarkedFiles: (repositoryRoot: string) => void = () => undefined;
 let prepareStageHoldReleaseRequest: (source: MouseReviewSource, request: MouseHoldRequest) => void = () => undefined;
 let completeStageHoldReleaseRequest: (request: MouseHoldRequest) => void = () => undefined;
 let setStagePreviewModeRequest: (source: MouseReviewSource, enabled: boolean) => void = () => undefined;
@@ -382,6 +384,7 @@ const startIndexTransitionObservation = async (context: vscode.ExtensionContext)
                 // changes the index. Save that view with the observed receipt.
                 const view = captureActiveStageUndoView();
                 stageTransactionObserver?.notify(repoRoot, view ? { kind: "observedIndexChange", view } : undefined);
+                recheckMarkedFiles(repoRoot);
                 // Built-in +/stage-all and terminal staging clear positions too, without new Git commands.
                 const unstaged = new Set<string>([...(repo.state.workingTreeChanges ?? []),
                     ...(repo.state.untrackedChanges ?? []), ...(repo.state.mergeChanges ?? [])]
@@ -1247,9 +1250,11 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     });
 
     // One physical keyboard hold must stage exactly once (see the module-level guard comment). The monitor is
-    // lazy: no osascript child exists until the first tagged keyboard press, and it idles on stdin afterwards.
+    // lazy: no helper process exists until the first tagged keyboard press, and it idles on stdin afterwards.
     const keyboardHoldLog = (message: string): void => debugLog("keyboard-hold", message);
+    const reviewKeyHelper = context.asAbsolutePath("dist/review-key-monitor");
     const keyReleaseMonitor = new MacKeyReleaseMonitor({
+        executable: reviewKeyHelper,
         log: keyboardHoldLog,
         warn: message => {
             // A macOS monitor failure silently changes the shortcut's feel, so record it once even without
@@ -1364,7 +1369,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         //    handles diff / merge / new-file / deleted / binary review tabs, and — crucially for Ethan's flow —
         //    still resolves when keyboard focus is in the SCM panel so activeTextEditor is stale/undefined). Fall
         //    back to the focused text editor for a plainly-opened file.
-        const fileUri = await currentReviewFileUriAsync() ?? vscode.window.activeTextEditor?.document.uri;
+        const fileUri = await currentReviewFileUriAsync() ?? activeEditorFileUri();
         if (!fileUri) {
             vscode.window.showInformationMessage("Better Git: No active file to resolve a git worktree from.");
             return;
@@ -2213,6 +2218,30 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     };
     const selectionUris = (selection: ActiveMouseStageSelection | undefined): vscode.Uri[] =>
         selection ? selectedMouseStageItems(selection).map(change => change.uri) : [];
+    // Ethan: "maybe have a new emoji for this if there've been changes while it's being held for staging."
+    // ⚠️ is a marked file that changed on disk after he marked it. Marks only ever change together with a badge
+    // repaint, so following that one event covers mouse, wand and keyboard. The 👀 file is not marked yet, so it
+    // is left out. No marked files, or the setting off, means no watchers. — Claude Opus 5.6
+    const markedFileChanges = new MarkedFileChanges({
+        state: fileStateOnDisk,
+        watch: (directory, touched) => {
+            const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(directory), "*"));
+            const report = (uri: vscode.Uri) => touched(uri.fsPath);
+            return vscode.Disposable.from(watcher,
+                watcher.onDidChange(report), watcher.onDidCreate(report), watcher.onDidDelete(report));
+        },
+        changed: file => reviewDecoEmitter.fire([vscode.Uri.file(file)]),
+    });
+    const trackMarkedFiles = (): void => {
+        if (!stageHoldSelections.size) { markedFileChanges.update([]); return; }
+        const config = vscode.workspace.getConfiguration("better-git-vscode");
+        const enabled = config.get<boolean>("changedMarkIndicator", true) && config.get<string>("currentFileBadge", "🔥🔥");
+        markedFileChanges.update(enabled ? [...stageHoldSelections.values()].flatMap(selection =>
+            selectedMouseStageItems(selection, !!stagePreviewMode && stagePreviewMode.request === selection.request)
+                .filter(change => change.uri.scheme === "file").map(change => change.uri.fsPath)) : []);
+    };
+    recheckMarkedFiles = root => markedFileChanges.recheck(root);
+    context.subscriptions.push(reviewDecoEmitter.event(trackMarkedFiles), markedFileChanges);
     const activeStageSelection = (source: MouseReviewSource, request: MouseHoldRequest): ActiveMouseStageSelection | undefined =>
         request.releaseQueued ? releasedStageSelections.get(request) : stageHoldSelections.get(source);
     const setActiveStageSelection = (source: MouseReviewSource, request: MouseHoldRequest, selection: ActiveMouseStageSelection): void => {
@@ -2918,6 +2947,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         keyboardGesture.sample(state);
     };
     const keyboardKeyMonitor = new MacReviewKeyMonitor(
+        reviewKeyHelper,
         observeKeyboardState,
         () => {
             keyboardNavigationRepeats.reset();
@@ -2978,10 +3008,12 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 selectedMouseStageItems(selection).some(change => change.uri.path.toLowerCase() === uri.path.toLowerCase()));
             if (activeSelection && vscode.workspace.getConfiguration("better-git-vscode").get<string>("currentFileBadge", "🔥🔥")) {
                 const count = selectedMouseStageItems(activeSelection, !!stagePreviewMode && stagePreviewMode.request === activeSelection.request).length;
+                const changed = markedFileChanges.has(uri.fsPath);
                 return {
-                    badge: "💥💥",
+                    badge: changed ? "⚠️" : "💥💥",
                     // Mouse scroll instructions do not apply to the keyboard modifier gesture.
-                    tooltip: activeSelection.request === mouseHoldRequests.get("keyboard") ? undefined : count === 1
+                    tooltip: changed ? "This file changed after you marked it. Release to stage the latest version."
+                        : activeSelection.request === mouseHoldRequests.get("keyboard") ? undefined : count === 1
                         ? "Release to stage. Scroll to select more files."
                         : `Release to stage ${count} files. Scroll to change the selection.`,
                     color: new vscode.ThemeColor("charts.orange"),
@@ -3240,7 +3272,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
 
     const confirmedReview = (uri: vscode.Uri, staged: boolean): void => {
         // Use only a verified open. Invalidate an older async badge lookup so it cannot
-        // move the fire marker back while an opaque editor's path lookup finishes.
+        // move the fire marker back.
         reviewDecorationRefreshRequest++;
         applyReviewDecorationUri(uri, staged);
     };
@@ -3310,6 +3342,9 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             // repaint immediately rather than waiting for the next editor switch.
             reviewDecoEmitter.fire([currentReviewUri]);
         }
+        if (e.affectsConfiguration("better-git-vscode.changedMarkIndicator") || e.affectsConfiguration("better-git-vscode.currentFileBadge")) {
+            reviewDecoEmitter.fire([...stageHoldSelections.values()].flatMap(selectionUris));
+        }
     });
 
     // Default/off activation resolves synchronously without touching Source Control. The only enabled startup
@@ -3321,7 +3356,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         disposable9, disposable10, disposable11, disposable12, disposable13, disposable14, disposable15,
         disposable16, // add-current-worktree-to-workspace (v1.2.14)
         undoLastStageDisposable,
-        keyboardStageRepeatGuardDisposable, // ends any keyboard hold and stops the osascript key-state monitor
+        keyboardStageRepeatGuardDisposable, // ends any keyboard hold and stops its key-state helper
         stageBeforeMouseNavigation,
         ...mouseHoldCommands,
         stageHoldReadyCommand, stageHoldClearCommand, stageHoldAdjustCommand,
@@ -3349,13 +3384,15 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         configListener,
         reviewDecoEmitter,
         vscode.window.registerFileDecorationProvider(reviewDecorationProvider),
-        vscode.window.tabGroups.onDidChangeTabs(() => {
+        vscode.window.tabGroups.onDidChangeTabs(event => {
+            opaqueTabFiles.observe(event.opened, event.closed);
             observeNavigationTab();
             trackUnstagedReviewPosition();
             void refreshReviewDecoration();
             requestCurrentHunkOverviewMarkerRefresh();
         }),
         vscode.window.tabGroups.onDidChangeTabGroups(() => {
+            opaqueTabFiles.observe([], []);
             observeNavigationTab();
             trackUnstagedReviewPosition();
             void refreshReviewDecoration();
@@ -3698,7 +3735,8 @@ const isResourceDiffInput = (input: unknown): input is { original: vscode.Uri; m
 };
 
 const currentReviewFileUri = (): vscode.Uri | undefined => {
-    const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+    const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    const input = tab?.input;
     if (isResourceDiffInput(input)) {
         // Resolve the file path from EITHER side of the diff. A DELETED file has no working (modified) side so
         // its path is on the original (HEAD) side; an ADDED file has no original; a MODIFIED file has both.
@@ -3739,7 +3777,7 @@ const currentReviewFileUri = (): vscode.Uri | undefined => {
         }
     }
     // Some BINARY / IMAGE changes open as a custom editor (TabInputCustom). Current VS Code also has an opaque
-    // image-comparison shape with no public input; currentReviewFileUriAsync handles that fallback below.
+    // image-comparison shape with no public input; the last branch handles it.
     // Without this branch the shared "which file is under review?" predicate missed binary/image review tabs,
     // so repo selection (getFileChanges) and the late-worktree-collapse protection could pick the wrong repo
     // or yank you off a binary/image diff. Resolve the custom tab's on-disk uri and accept it only when it's an
@@ -3750,7 +3788,32 @@ const currentReviewFileUri = (): vscode.Uri | undefined => {
             return resolved;
         }
     }
+    // An image comparison has no public input. Its file was recorded when the tab opened (workbenchFilePath.ts).
+    // It must still be a change: a committed image is no longer a review, like the previews above.
+    if (tab && input === undefined) {
+        const file = opaqueTabFiles.fileFor(tab);
+        const resolved = file ? vscode.Uri.parse(file) : undefined;
+        if (resolved && isChangeFileUri(resolved)) {
+            return resolved;
+        }
+    }
     return undefined;
+};
+
+// Each tab owns its exact path. Never infer it from the title, even if only one Git change matches.
+// Two different images can have identical labels across folders and worktrees. — GPT-6.3 Astra
+const opaqueTabFiles = new OpaqueTabFiles<vscode.Tab>(() => vscode.window.tabGroups.activeTabGroup.activeTab);
+
+// The file in an ordinary editor or preview that is not a change under review.
+const activeEditorFileUri = (): vscode.Uri | undefined => {
+    const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    const input = tab?.input;
+    // An unidentified image must not pass its stage or navigation press to a text editor beside it.
+    if (tab && input === undefined) { return undefined; }
+    const uri = vscode.window.activeTextEditor?.document.uri;
+    if (uri) { return uri.scheme === "git" ? toFilePathUri(uri) : uri; }
+    return (input instanceof vscode.TabInputText || input instanceof vscode.TabInputCustom || input instanceof vscode.TabInputNotebook)
+        && ["file", "git", "better-git-staged-image"].includes(input.uri.scheme) ? toFilePathUri(input.uri) : undefined;
 };
 
 // Matches VS Code's compareFileNames (src/vs/base/common/comparers.ts): a numeric, case-insensitive
@@ -4359,7 +4422,7 @@ const getActiveChange = async (resolvedReviewUri?: vscode.Uri): Promise<ActiveCh
     // PLAIN single-editor tab (v1.2.1 fix): resolve the path from the TAB itself, focus-independently.
     // Two change kinds open as plain tabs: untracked new files (file: uri) and DELETED files (their HEAD
     // content under a git: uri — toFilePathUri decodes the real path from the git: query). The old code
-    // fell straight through to getActiveFilePath(), which reads vscode.window.activeTextEditor — the
+    // fell straight through to vscode.window.activeTextEditor — the
     // FOCUSED editor, which can be a stale different-file editor when focus is in the SCM panel. That stale
     // path then missed in findCurrentIndex (-1 -> bail), making next-change a hard silent no-op on deleted
     // files. Tab-first resolution fixes it; side stays null (a plain tab doesn't tell staged vs unstaged).
@@ -4421,7 +4484,7 @@ const getActiveChange = async (resolvedReviewUri?: vscode.Uri): Promise<ActiveCh
     if (reviewUri) {
         return { path: reviewUri.path, staged: null };
     }
-    const activePath = await getActiveFilePath();
+    const activePath = activeEditorFileUri()?.path;
     return activePath ? { path: activePath, staged: null } : null;
 };
 
@@ -4523,7 +4586,7 @@ const openChangeEntry = async (entry: FileChange, preserveFocus = false, beforeO
             const resolved = repositoryRoot ? await resolveStagedLfsImage(original, repositoryRoot) : original;
             if (resolved.scheme !== original.scheme) {
                 if (!beginOpen()) { return false; }
-                await vscode.commands.executeCommand("vscode.diff", resolved, entry.uri, undefined, { preview: true, preserveFocus });
+                await openAs(entry.uri, () => vscode.commands.executeCommand("vscode.diff", resolved, entry.uri, undefined, { preview: true, preserveFocus }));
                 restoreRememberedReviewPosition(entry, savedPosition);
                 return true;
             }
@@ -4538,10 +4601,10 @@ const openChangeEntry = async (entry: FileChange, preserveFocus = false, beforeO
             const options = { preview: true, preserveFocus: true };
             if (entry.status === GitStatus.MODIFIED || entry.status === GitStatus.TYPE_CHANGED) {
                 const ref = entry.status === GitStatus.MODIFIED ? "~" : "HEAD";
-                await vscode.commands.executeCommand("vscode.diff", toGitUri(entry.uri, ref), entry.uri, undefined, options);
+                await openAs(entry.uri, () => vscode.commands.executeCommand("vscode.diff", toGitUri(entry.uri, ref), entry.uri, undefined, options));
             } else {
                 const resource = entry.status === GitStatus.DELETED ? toGitUri(entry.uri, "~") : entry.uri;
-                await vscode.commands.executeCommand("vscode.open", resource, options);
+                await openAs(entry.uri, () => vscode.commands.executeCommand("vscode.open", resource, options));
             }
             restoreRememberedReviewPosition(entry, savedPosition);
             return true;
@@ -4551,7 +4614,7 @@ const openChangeEntry = async (entry: FileChange, preserveFocus = false, beforeO
         // view genuinely can't be produced, open the file itself so the command never no-ops.
         if (!beginOpen()) { return false; }
         try {
-            await vscode.commands.executeCommand("git.openChange", entry.uri);
+            await openAs(entry.uri, () => vscode.commands.executeCommand("git.openChange", entry.uri));
         } catch {
             await vscode.window.showTextDocument(entry.uri, { preview: true, preserveFocus });
         }
@@ -4564,8 +4627,8 @@ const openChangeEntry = async (entry: FileChange, preserveFocus = false, beforeO
         // merge editor and a binary/image change as a custom editor — neither is a TabInputTextDiff/TabInputText,
         // so the old local check saw "no match" and fell back to showTextDocument(entry.uri), which REPLACED the
         // correct merge/binary view with the raw file (defeating the very merge/binary handling this batch added).
-        // The async resolver recognises diff + plain + merge + custom + notebook tabs and opaque file-backed
-        // non-text comparisons, so the fallback fires ONLY when the target genuinely didn't open. The common
+        // The resolver recognises diff + plain + merge + custom + notebook tabs and image comparisons
+        // opened here, so the fallback fires ONLY when the target genuinely didn't open. The common
         // modified-diff path is unchanged (its TabInputTextDiff branch returns the modified-side file path).
         const shownUri = await currentReviewFileUriAsync();
         if (!shownUri || shownUri.path.toLowerCase() !== entry.uri.path.toLowerCase()) {
@@ -4635,9 +4698,14 @@ const openChangeEntry = async (entry: FileChange, preserveFocus = false, beforeO
     }
     const title = `${entry.uri.path.split("/").pop()} (Index)`;
     if (!beginOpen()) { return false; }
-    await vscode.commands.executeCommand("vscode.diff", left, right, title, { preview: true, preserveFocus });
+    await openAs(entry.uri, () => vscode.commands.executeCommand("vscode.diff", left, right, title, { preview: true, preserveFocus }));
     return true;
 };
+
+// Only the VS Code open command owns an incoming image tab. Git reads and focus changes do not.
+// Claude Opus 5.6, tightened by GPT-6.3 Astra.
+const openAs = (uri: vscode.Uri, open: () => Thenable<unknown>) =>
+    opaqueTabFiles.open(uri.toString(), path.posix.basename(uri.path), open);
 
 type PlainMergeConflictBlock = {
     startLine: number;
@@ -7381,132 +7449,57 @@ const stageCurrentFileAndAdvance = async (
     debugLog("stage-flow", `${direction}: next review opened; shown=${currentReviewFileUri()?.fsPath ?? "opaque image/non-text editor"}`);
 };
 
-// BUG 13 FIX (v1.2.9): serialize getActiveFilePath so its clipboard save/blank/restore dance can't interleave.
-// The clipboard hack (below) is inherently racy: two concurrent calls (Ethan mashing alt+.) could have call B
-// read the ALREADY-BLANKED clipboard as its "original" and later restore "" — permanently losing his real
-// VS Code's Tab API exposes no resource at all for some non-text diff editors. In VS Code 1.135, for example,
-// a modified PNG opens as an image comparison whose active Tab has `input === undefined`: it is neither the
-// documented TabInputCustom nor any of the text/notebook inputs. The workbench's Copy Path command still knows
-// the active resource, so this is the last-resort bridge used by image/media/future custom review views.
-//
-// The command writes through the clipboard. Keep that disturbance bounded and serialized, restore the prior
-// value even if the command throws, and never overwrite a clipboard value that changed after the command wrote
-// its result. (The old helper unconditionally restored and could clobber a simultaneous user copy.)
-let copyActiveFilePathInFlight: Promise<string> | undefined;
-const copyActiveFilePathFromWorkbench = async (): Promise<string> => {
-    if (copyActiveFilePathInFlight) {
-        return copyActiveFilePathInFlight;
-    }
-    copyActiveFilePathInFlight = (async (): Promise<string> => {
-        const originalClipboardData = await vscode.env.clipboard.readText();
-        const marker = `__BETTER_GIT_COPY_PATH_${Date.now()}_${Math.random().toString(36).slice(2)}__`;
-        let commandClipboardData = marker;
-        await vscode.env.clipboard.writeText(marker);
-        try {
-            await vscode.commands.executeCommand("workbench.action.files.copyPathOfActiveFile");
-            commandClipboardData = await vscode.env.clipboard.readText();
-            return commandClipboardData === marker ? "" : resolveWorkbenchFilePath(commandClipboardData, homedir());
-        } finally {
-            // Restore only while the clipboard still contains our marker/the command's result. If Ethan copied
-            // something during this tiny window, that newer value owns the clipboard and must survive.
-            const currentClipboardData = await vscode.env.clipboard.readText();
-            if (currentClipboardData === marker || currentClipboardData === commandClipboardData) {
-                await vscode.env.clipboard.writeText(originalClipboardData);
-            }
-        }
-    })();
+// Explicitly retained for manually opened image comparisons with no public input (23 Dec 2026).
+// VS Code only offers their exact path via Copy Path. It can replace non-text clipboard contents.
+// Retire this when the tab API exposes the paths. Never use it for public inputs or known tabs.
+// The tab resolver serializes calls and rejects stale results. — GPT-6.3 Astra
+const copyActiveFilePathFromWorkbench = async (current: () => boolean): Promise<string> => {
+    const originalClipboardData = await vscode.env.clipboard.readText();
+    if (!current()) { return ""; }
+    const marker = `__BETTER_GIT_COPY_PATH_${Date.now()}_${Math.random().toString(36).slice(2)}__`;
+    let commandClipboardData = marker;
+    await vscode.env.clipboard.writeText(marker);
     try {
-        return await copyActiveFilePathInFlight;
+        if (!current()) { return ""; }
+        await vscode.commands.executeCommand("workbench.action.files.copyPathOfActiveFile");
+        commandClipboardData = await vscode.env.clipboard.readText();
+        return commandClipboardData === marker ? "" : resolveWorkbenchFilePath(commandClipboardData, homedir());
     } finally {
-        copyActiveFilePathInFlight = undefined;
+        // Restore only while the clipboard still contains our marker/the command's result. If Ethan copied
+        // something during this tiny window, that newer value owns the clipboard and must survive.
+        const currentClipboardData = await vscode.env.clipboard.readText();
+        if (currentClipboardData === marker || currentClipboardData === commandClipboardData) {
+            await vscode.env.clipboard.writeText(originalClipboardData);
+        }
     }
 };
 
-const getActiveFilePath = async (): Promise<string> => {
-    const currentFilename = vscode.window.activeTextEditor?.document.uri.path;
-    return currentFilename ?? copyActiveFilePathFromWorkbench();
-};
-
-// Async superset of currentReviewFileUri(). Known text/custom/notebook shapes resolve synchronously. When a
-// host exposes an active file-backed review tab as `unknown`/undefined (the modified-image regression), ask the
-// workbench for its path and accept it only when vscode.git says that exact file is currently changed. The tab
-// identity check prevents a slow clipboard lookup from applying the previous tab's path after a rapid switch.
+// Known tabs, including unchanged files, are handled without touching the clipboard.
+// A result can only be used for the exact active tab while it is still in Git's change list.
 const currentReviewFileUriAsync = async (): Promise<vscode.Uri | undefined> => {
-    const direct = currentReviewFileUri();
-    if (direct) {
-        return direct;
+    const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    if (!tab || tab.input !== undefined) { return currentReviewFileUri(); }
+    if (!opaqueTabFiles.fileFor(tab)) {
+        await opaqueTabFiles.resolve(tab, async current => {
+            const file = await copyActiveFilePathFromWorkbench(current);
+            return file && path.isAbsolute(file) ? vscode.Uri.file(file).toString() : undefined;
+        });
     }
-    const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
-    if (!activeTab) {
-        return undefined;
-    }
-    try {
-        const activePath = await copyActiveFilePathFromWorkbench();
-        if (!activePath || vscode.window.tabGroups.activeTabGroup.activeTab !== activeTab) {
-            return undefined;
-        }
-        const resolved = vscode.Uri.file(activePath);
-        return isChangeFileUri(resolved) ? resolved : undefined;
-    } catch {
-        return undefined;
-    }
+    return vscode.window.tabGroups.activeTabGroup.activeTab === tab ? currentReviewFileUri() : undefined;
 };
 
-// BUG 13 FIX (v1.2.9): the four navigation entry-guards used to call getActiveFilePath() just to ask "is there
-// a file under review?" — but when focus was in the SCM panel (activeTextEditor undefined, common in Ethan's
-// flow) that fired the clipboard save/blank/restore hack on EVERY press, transiently blanking his clipboard.
-// This resolves the active file focus-INDEPENDENTLY from the active TAB first (currentReviewFileUriAsync — the
-// same shared "which file is under review" predicate the nav + badge use), then the focused editor's uri, and
-// only falls back to getActiveFilePath when no current Git review shape matched. Public text/custom/notebook
-// inputs never touch the clipboard; opaque image/media comparisons use the bounded workbench-path fallback.
-// Returns undefined only when there is truly nothing open to act on.
-const activeNavFilePath = async (): Promise<string | undefined> => {
-    const fromTab = await currentReviewFileUriAsync() ?? vscode.window.activeTextEditor?.document.uri;
-    if (fromTab) {
-        return belongsToReviewWorktree(fromTab) ? fromTab.path : undefined;
-    }
-    const fallback = await getActiveFilePath(); // last-ditch, non-textual (image) case only
-    return fallback && belongsToReviewWorktree(vscode.Uri.file(fallback)) ? fallback : undefined;
-};
-
-// Returns the on-disk file:// Uri of the active editor. A staged diff's modified side uses the `git`
-// scheme and encodes the real path in its JSON query (e.g. {"path":"/abs/path","ref":""}), so we
-// normalize that back to a plain file Uri. Needed by the stage-and-advance command, which requires a
-// filesystem path to stage and to match against the unstaged list.
+// Always use the active tab first, including when Source Control has focus. A previous editor can still
+// be reported while VS Code is switching to a non-text comparison. — GPT-6.3 Astra
 const getActiveFileUri = async (): Promise<vscode.Uri | null> => {
-    // PREFER the active TAB's diff (the same source getActiveChange + the badge use) over
-    // vscode.window.activeTextEditor. Clicking a row in the Source Control panel makes its diff the active
-    // TAB but leaves keyboard focus on the panel — so activeTextEditor stays undefined or stale (the
-    // previously focused editor) and never registers the click. The tab-based lookup reflects the file you
-    // actually clicked, keeping stage-and-advance in sync with it. BUG this fixes: click an unstaged file
-    // then press stage-and-next and it jumped to the FIRST unstaged file instead of the one after the click —
-    // because getActiveFileUri read activeTextEditor, so the clicked file wasn't found in the list (-1 ->
-    // workingTreeChanges[0] top fallback). currentReviewFileUri already resolves a staged git: side to its
-    // on-disk file: path, so this also handles a clicked staged row.
-    const fromTab = await currentReviewFileUriAsync();
-    if (fromTab) {
-        return fromTab;
-    }
+    const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    const review = await currentReviewFileUriAsync();
+    if (vscode.window.tabGroups.activeTabGroup.activeTab !== tab) { return null; }
+    return review ?? activeEditorFileUri() ?? null;
+};
 
-    // Fallback: a plain (non-diff) text editor that genuinely has focus.
-    const uri = vscode.window.activeTextEditor?.document.uri;
-    if (uri) {
-        if (uri.scheme === "git") {
-            try {
-                const params = JSON.parse(uri.query); // git uris carry {"path":"/abs/path","ref":...}
-                if (params?.path) {
-                    return vscode.Uri.file(params.path);
-                }
-            } catch {
-                // Malformed/empty query — fall through and return the uri unchanged.
-            }
-        }
-        return uri;
-    }
-
-    // Non-textual files (e.g. images) have no activeTextEditor; reuse the clipboard-based path lookup.
-    const path = await getActiveFilePath();
-    return path ? vscode.Uri.file(path) : null;
+const activeNavFilePath = async (): Promise<string | undefined> => {
+    const uri = await getActiveFileUri();
+    return uri && belongsToReviewWorktree(uri) ? uri.path : undefined;
 };
 
 // Shared implementation for the smart mouse buttons. See the big comment at the smart-forward /

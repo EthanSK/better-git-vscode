@@ -1,5 +1,11 @@
 # Change Log
 
+## 1.10.0
+
+- A marked file now shows ⚠️ if it changes on disk before you release. You still stage its latest version and can undo the batch in one step.
+- Switching between ordinary editors leaves the clipboard alone. Better Git remembers the image comparisons it opens. Manually opened comparisons with no path can still use Copy Path and replace non-text clipboard contents.
+- On macOS, a native helper handles keyboard review and key releases at the same 10 ms interval, with less CPU overhead.
+
 ## 1.9.0
 
 - Undo separates earlier staging work from your next Better Git stage. If the saved action includes unexpected files, Better Git leaves everything staged and warns you.
