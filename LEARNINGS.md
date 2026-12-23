@@ -1,3 +1,11 @@
+## 2026-12-23 — Keep neighboring stages separate and use Codex only (1.9.0)
+
+A warm observer used to reuse a snapshot from before an external add. The next Better Git stage could then cover both actions, even when its label named only one file. The old code failed real Git cases for a separate path, an earlier partial stage of the same file and an already mixed receipt. Capture a fresh transition before our add. Keep the queue free during the add and defer saving as before. A no-op or delayed completion must not attach our file to someone else's newer entry. Check the immutable path list again at restore, including for old receipts. Refuse a mixed restore without changing the index. Independent edits of the same path inside the add window and multiple purely external changes between observations are still indistinguishable.
+
+The commit-message command now runs only Codex, including on errors. Keep the single-service failure and cancellation checks. A saved choice of another service needs confirmation before migration. The signed-in CLI returned a draft for a synthetic spelling diff with the small model selected by the extension. Treat untracked text as part of the request when nothing is staged.
+
+Source e80e36e passed 335 non-GUI tests and 23 selected real-editor tests on the Mini. Marketplace verification passed for SHA-256 3373128bacd8c1fb5fe33df5cfc4a8e4d7cbdefe351c0452f6acf04c52cbed11. In a separate clean profile the Mini downloaded and checked that package, installed it, staged B externally and A with the extension, then verified two successive Undos left B followed by neither, with both working files intact. Use a short disposable user data directory for Electron's socket. Both MacBooks verified unpinned Gallery installs. The running M4 host loaded the Gallery version and kept its saved Undo entries. The M1 editor was closed.
+
 ## 2026-12-21 — Native display notifications (1.8.4)
 
 Every eligible five-second layout check used to start a new AppKit client, even with the same display attached. In controlled runs, repeated display queries often increased WindowServer's Mach port count after the helpers exited. Counts also fell during some idle periods. That is a reason to remove the repeated launches, not proof of a permanent leak or sole attribution for a WindowServer exit.
