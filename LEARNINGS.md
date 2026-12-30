@@ -1,3 +1,13 @@
+## 2026-12-30 — Magic Wand review after staging at the top or bottom (1.10.1)
+
+When a Wand finish stages a batch and the next begin reports “no review item was captured”, check the preceding edge and stage records together. In 1.10.0 the transaction included the approved endpoint, but only the two mice could continue from it. The new hold saw an already staged file, so later steps were ignored even though the receiver delivered them.
+
+Keep the direction on the reviewed endpoint only for an outward step past the last change. A mode switch alone approves the file without asking to move. The same-file switch preserves an existing edge direction. Passing that direction through the pointer release path reuses the nearest unstaged file in the same worktree. An unfinished preview remains excluded. Keyboard behavior and cancellation are unchanged.
+
+The original extension failed both new real-editor cases on the Mac Mini. The corrected version opened C after staging B and A, and B after staging C and D. The next hold showed 👀 and one Undo restored the batch in both cases. The 349 non-GUI checks and 52 selected Mini checks passed. The Mini counts include two selection checks shared with the non-GUI suite. These checks exercise the extension without physical Wand input.
+
+The Marketplace publisher, validated Gallery result and download matched SHA-256 `906bd413291aea8eaaa53c63da257622a3cdb1560834eaae8f70f6e22072efe0`. In a clean installation, native Wand URLs produced the expected 👀 on C and exact Undo. A separate ordinary VS Code window confirmed the visible tab changed from B to C with only A and B staged. For a disposable profile use a short system temporary directory and follow navigation events through any within-file steps before asserting a boundary. A trailing newline in a new file can add a real step to line one.
+
 ## 2026-12-23 — Mark changes during a hold and reduce review overhead (1.10.0)
 
 A pending file that changes on disk goes from 💥💥 to ⚠️. The preview stays 👀. Preserve the warning if Play passes the edited file again. Clear it when the file leaves the set. Folder events and Git refreshes compare metadata only while marks exist. A replacement can warn even when the bytes are identical. Releasing still stages the latest version, with one Undo for the batch. For tests, passing a modified hunk can take more than one step. Confirm the preview moved to the peer before deleting the marked file.
