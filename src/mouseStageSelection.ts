@@ -8,7 +8,9 @@ export interface MouseStageSelection<T> {
     readonly initialDirection: "next" | "previous";
     readonly selectedIndices: readonly number[];
     readonly rebaseDirectionAtEndpoint?: boolean;
-    readonly reviewedEndpoint?: { readonly index: number; readonly direction: "next" | "previous" };
+    // Only moving past the worktree edge gives an approved file a direction to continue in.
+    // A Wand mode switch also approves the file, without asking to move. — GPT-6.3 Astra
+    readonly reviewedEndpoint?: { readonly index: number; readonly direction?: "next" | "previous" };
 }
 
 export const createMouseStageSelection = <T>(
@@ -63,7 +65,8 @@ export const includeCurrentMouseStageItem = <T>(
     }
     return { ...selection, cursorIndex: currentIndex,
         selectedIndices: [...new Set([...selection.selectedIndices, currentIndex])],
-        reviewedEndpoint: { index: currentIndex, direction: selection.initialDirection } };
+        reviewedEndpoint: selection.reviewedEndpoint?.index === currentIndex
+            ? selection.reviewedEndpoint : { index: currentIndex } };
 };
 
 export const selectedMouseStageItems = <T>(

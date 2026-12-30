@@ -2439,9 +2439,12 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         // Keyboard/wand ranges can rebase their direction at the starting endpoint. Capture the
         // final reviewed member with this immutable batch, not the original Next/Previous command.
         // Ethan: after "stage the last one", keep reviewing unstaged files, including ones above.
-        // An explicitly finished Eyes endpoint may advance on release, using the actual wheel direction.
-        const completedEyes = (source === "corsair" || source === "razer") && request.excludePreviewOnRelease
-            && selection.reviewedEndpoint?.index === selection.cursorIndex ? selection.reviewedEndpoint : undefined;
+        // Turning the Wand anti-clockwise past the top must leave the next hold an unstaged file
+        // for 👀. Use the same edge direction as the mice, never a mode switch alone.
+        // Found and fixed by GPT-6.3 Astra.
+        const endpoint = selection.reviewedEndpoint;
+        const completedEyes = isMouseReviewSource(source) && request.excludePreviewOnRelease
+            && endpoint?.direction && endpoint.index === selection.cursorIndex ? endpoint : undefined;
         const lastStaged = completedEyes ? selection.items[completedEyes.index] :
             selection.initialDirection === "previous" ? selected[0] : selected[selected.length - 1];
         return { changes: selected, lastStaged: lastStaged?.uri, completedEyesDirection: completedEyes?.direction };

@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.10.1
+
+- When you turn the Magic Wand past the first or last change and stage the batch, Better Git opens the nearest remaining unstaged file in the same worktree. Your next hold shows 👀 on that file.
+
 ## 1.10.0
 
 - A marked file now shows ⚠️ if it changes on disk before you release. You still stage its latest version and can undo the batch in one step.

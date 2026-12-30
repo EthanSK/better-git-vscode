@@ -3656,6 +3656,44 @@ suite('SCM change navigation E2E', () => {
 		});
 	}
 
+	for (const direction of ['previous', 'next'] as const) {
+		test(`wand eyes terminal release opens the nearest remaining file for the next hold (${direction})`, async () => {
+			const config = vscode.workspace.getConfiguration('better-git-vscode');
+			const previous = config.inspect<boolean>('experimentalMouseHoldNavigateOnButtonDown')?.globalValue;
+			await config.update('experimentalMouseHoldNavigateOnButtonDown', false, vscode.ConfigurationTarget.Global);
+			const names = ['edge_a.txt', 'edge_b.txt', 'edge_c.txt', 'edge_d.txt'];
+			const [edge, start, remaining] = direction === 'previous' ? names : [...names].reverse();
+			const review = randomUUID(), resume = randomUUID();
+			const send = (id: string, phase: string, seq: number) => extensionApi.sampleReviewUri!(vscode.Uri.parse(
+				`vscode://ethansk.better-git-vscode/wand-review/${phase}?version=1&id=${id}&seq=${seq}&direction=${direction}&mode=changes`));
+			try {
+				for (const name of names) { write(name, name); }
+				await refreshUntil(() => names.every(isUntracked), 'wand edge files');
+				await openPlainAt(start, 0);
+				await focusIsolatedTestWindow();
+				await send(review, 'begin', 1);
+				await send(review, 'step', 2);
+				assert.strictEqual(badge(edge), '👀');
+				await send(review, 'step', 3);
+				await send(review, 'step', 4);
+				assert.strictEqual(badge(edge), '💥💥');
+				assert.strictEqual(git('diff --cached --name-only'), '', 'turning only marks files');
+				await send(review, 'finish', 5);
+				await send(resume, 'begin', 1);
+				assert.deepStrictEqual(git('diff --cached --name-only').split('\n'), [edge, start].sort());
+				assert.strictEqual(activeTabPath(), wsUri(remaining).path, 'continue with the nearest unstaged file in this worktree');
+				assert.strictEqual(badge(remaining), '👀', 'the next hold captures the newly opened change');
+				await send(resume, 'cancel', 2);
+				await extensionApi.whenStageTransactionsSettled();
+				await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+				assert.strictEqual(git('diff --cached --name-only'), '', 'one Undo restores both files');
+			} finally {
+				await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-navigation-hold', 'wand');
+				await config.update('experimentalMouseHoldNavigateOnButtonDown', previous, vscode.ConfigurationTarget.Global);
+			}
+		});
+	}
+
 	test('eyes terminal approval queued before mouse release is retained', async () => {
 		write('terminal_only.txt', 'only file');
 		await refreshUntil(() => isUntracked('terminal_only.txt'), 'single terminal file');

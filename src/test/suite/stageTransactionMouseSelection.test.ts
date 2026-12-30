@@ -19,10 +19,18 @@ suite("Mouse stage selection", () => {
         assert.deepStrictEqual(selectedMouseStageItems(included, true), ["a", "b"]);
         assert.deepStrictEqual(selectedMouseStageItems(included), ["a", "b"]);
         assert.deepStrictEqual(includeCurrentMouseStageItem(included), included);
+        assert.strictEqual(included.reviewedEndpoint?.direction, undefined, "a mode switch alone does not request navigation");
         const back = moveMouseStageSelection(included, -1);
         assert.deepStrictEqual(selectedMouseStageItems(back), ["a"]);
         assert.deepStrictEqual(selectedMouseStageItems(back, true), []);
         assert.strictEqual(moved.reviewedEndpoint, undefined, "the previous selection remains immutable");
+    });
+
+    test("a wand mode switch preserves a real edge direction only on the same file", () => {
+        const start = createMouseStageSelection(items, 0, "next", true)!;
+        const edge = planMouseStagePreviewBoundary(start, 0, "previous")!.selection;
+        assert.strictEqual(includeCurrentMouseStageItem(edge)!.reviewedEndpoint?.direction, "previous");
+        assert.strictEqual(includeCurrentMouseStageItem(edge, 1)!.reviewedEndpoint?.direction, undefined);
     });
 
     test("mode confirmation adds only the manually viewed member without filling gaps", () => {
