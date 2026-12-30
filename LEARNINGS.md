@@ -1,3 +1,13 @@
+## 2026-12-30 — Review changes stopped adding files after a jump (1.10.2)
+
+If 👀 follows the editor but the number of 💥 marks stays flat, compare the hold direction, manual file changes, later boundary steps, release count and stage history. Before 1.10.2 the preview count included 👀. A count of four meant three marked files plus the preview. After a jump the old direction could classify each new forward step as backtracking. A reconstruction matched all 29 logged boundaries and the one-file release on the old code, including versions before 1.10.1. Focus loss cancelled a later unconfirmed Wand hold only after its count was already stuck.
+
+A tab change alone never approves anything. The first actual review step on a different unstaged file in the same worktree moves 👀 there and keeps the previous file. The first crossing chooses direction for the new stretch. Reversing shrinks that stretch without erasing older marks. Keep mode switches, release and Undo on the same selection. A staged tab can have the same file path as the working preview, so check the side before stepping.
+
+All eight jump cases failed before the fix and passed afterward in both directions on the Wand, keyboard, Corsair and Razer command paths. The 354 non-GUI checks and 171 focused Mini checks passed, including 120 real-editor cases. For app-switch tests, wait for the existing navigation queue before checking the Index editor and its restored cursor. The Git write finishes first.
+
+The Marketplace gate verified SHA-256 `754312413dd74a7580899c28200e128d79303741e8972c26ab05f8ca7bbb46bb`. In two isolated installations on the Mini, native Wand URLs moved C → B → A, then D and E were opened manually and review continued E → F → G. Only A, B, C, E and F staged. The installed-package test verified exact Undo. For the separate ordinary window check, keep sending Wand heartbeats during slower external window checks. No physical device was used. Settings Sync can reinstall the previous Gallery version during validation. Check both installed metadata and the live host again after validation.
+
 ## 2026-12-30 — Magic Wand review after staging at the top or bottom (1.10.1)
 
 When a Wand finish stages a batch and the next begin reports “no review item was captured”, check the preceding edge and stage records together. In 1.10.0 the transaction included the approved endpoint, but only the two mice could continue from it. The new hold saw an already staged file, so later steps were ignored even though the receiver delivered them.
