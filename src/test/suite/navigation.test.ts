@@ -3505,6 +3505,9 @@ suite('SCM change navigation E2E', () => {
 						await switchAwayFromIsolatedTestWindow();
 						const expected = [...(direction === 'next' ? names.slice(0, eyes ? 2 : 3) : names.slice(eyes ? 2 : 1)), 'switch_history.txt'].sort().join('\n');
 						await poll(() => git('diff --cached --name-only') === expected, 'interrupted batch to stage in the background');
+						// Git finishes before VS Code opens the Index tab and restores the cursor.
+						// Wait for the same captured operation before inspecting the editor. — GPT-6.3 Astra
+						await extensionApi.whenReviewNavigationSettled!();
 						assert.strictEqual(vscode.window.state.focused, false, 'background stage must not reactivate VS Code');
 						const afterTab = vscode.window.tabGroups.activeTabGroup.activeTab;
 						assert.strictEqual(activeTabPath(), wsUri(names[endpoint]).path, 'interruption must keep the same reviewed file');
