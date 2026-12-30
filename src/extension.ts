@@ -41,6 +41,7 @@ import {
     moveMouseStageSelection,
     planMouseStagePreviewBoundary,
     reconcileMouseStageSelection,
+    resumeMouseStagePreview,
     selectedMouseStageItems,
 } from "./mouseStageSelection";
 import { MouseHoldChordState, registerMouseShortRelease, resolveAdjacentMouseChord } from "./mouseHoldChord";
@@ -2515,13 +2516,13 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         return serializeChangeNavigation(async check => {
             if (playback && !playback.stillPlaying()) { return; }
             const origin = mouseNavigationOrigins.get(source);
-            const selection = activeStageSelection(source, request);
+            const pending = activeStageSelection(source, request);
             if (!vscode.window.state.focused) {
                 mouseDebug(`${mouseSourceLabel(source)} stage preview navigation ignored, VS Code is not focused.`);
                 return;
             }
             if ((!request.active && !request.releaseQueued) || request !== latestMouseHoldRequest
-                || origin?.holdRequest !== request || selection?.request !== request) {
+                || origin?.holdRequest !== request || pending?.request !== request) {
                 mouseDebug(`${mouseSourceLabel(source)} stage preview navigation ignored, no stage-ready hold is active.`);
                 if (inactive) { await inactive(check); }
                 return;
@@ -2532,6 +2533,42 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             const wheelTab = wheelGroup.activeTab;
             const activeEditor = vscode.window.activeTextEditor;
             const preWheelView = captureMouseReviewView(activeEditor);
+            // A click alone must never mark a file. On the next actual Eyes step, follow the chosen
+            // working file even if the step stays inside it. Do not adopt a staged diff, a loading
+            // editor, another worktree or a tab briefly opened on the way. Found and fixed by GPT-6.3 Astra.
+            let selection = pending;
+            const shown = currentReviewFileUri();
+            const held = selection.items[selection.cursorIndex].uri;
+            // The staged and working tabs can share the same URI. Never approve working edits from
+            // a staged tab even when the path appears unchanged. Found and fixed by GPT-6.3 Astra.
+            const active = shown && await getActiveChange(shown);
+            check();
+            if (active?.staged === true) {
+                mouseDebug(`${mouseSourceLabel(source)} Eyes kept its marks on the staged side.`);
+                return;
+            }
+            if (shown && shown.toString() !== held.toString()) {
+                const changes = await getFileChanges(held);
+                check();
+                const key = shown.toString();
+                const live = distinctUnstagedChanges(changes);
+                if (!active || !live.some(change => fileChangeKey(change) === key)
+                    || (active.staged === null && changes.some(change => change.staged && fileChangeKey(change) === key))
+                    || (wheelTab?.input instanceof vscode.TabInputTextDiff && !visibleEditorForActiveTab())
+                    || !vscode.window.state.focused || wheelGroup.activeTab !== wheelTab
+                    || request !== latestMouseHoldRequest || activeStageSelection(source, request) !== selection) {
+                    mouseDebug(`${mouseSourceLabel(source)} Eyes kept its marks; the displayed file is not ready for review.`);
+                    return;
+                }
+                const fresh = reconcileMouseStageSelection(selection, selection.cursorIndex, "both", live, fileChangeKey).selection;
+                const resumed = resumeMouseStagePreview(fresh, fresh.items.findIndex(change => fileChangeKey(change) === key));
+                if (!resumed) { return; }
+                const before = selectionUris(selection);
+                selection = { ...resumed, request };
+                setActiveStageSelection(source, request, selection);
+                if (!request.releaseQueued) { reviewDecoEmitter.fire([...before, shown]); }
+                mouseDebug(`${mouseSourceLabel(source)} Eyes resumed on ${path.basename(shown.fsPath)}; ${selectedMouseStageItems(selection, true).length} pending before this step.`);
+            }
             const previewAtFileBoundary: ReviewFileBoundary = async (boundaryCheck, wrappedEditor) => {
                 const group = vscode.window.tabGroups.activeTabGroup;
                 const activeTab = group.activeTab;
@@ -2587,8 +2624,8 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                         boundaryCheck, wrappedHere ? wrappedEditor : undefined);
                     playback?.atWorktreeEdge();
                 }
-                const count = selectionUris(nextSelection).length;
-                mouseDebug(`${mouseSourceLabel(source)} stage preview marked ${count} ${count === 1 ? "file" : "files"}; ${plan.target ? `previewing ${path.basename(plan.target.uri.fsPath)}` : "end of this worktree"}. Release will stage.`);
+                const count = selectedMouseStageItems(nextSelection, true).length;
+                mouseDebug(`${mouseSourceLabel(source)} stage preview marked ${count} ${count === 1 ? "file" : "files"}; ${plan.target ? `previewing ${path.basename(plan.target.uri.fsPath)}` : "end of this worktree"}. Step ${direction}, collecting ${nextSelection.initialDirection}.`);
             };
             // An armed hold already has a starting row. Losing the editor must never turn its
             // wheel into a new unanchored review at the first or last row of Changes. — GPT-6.2 Astra
@@ -2601,7 +2638,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 : goToPreviousDiffOnce(check, previewAtFileBoundary, fastWheel, missingHeldFile));
             requestCurrentHunkOverviewMarkerRefresh();
             if (activeStageSelection(source, request) === selection) {
-                const count = selectionUris(selection).length;
+                const count = selectedMouseStageItems(selection, true).length;
                 mouseDebug(`${mouseSourceLabel(source)} stage preview navigated ${direction} within the file; ${count} marked ${count === 1 ? "file remains" : "files remain"}.`);
             }
         });
@@ -3370,6 +3407,11 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             // cancels any still-live keyboard hold; doing it first silently erased the set before capture.
             // Capture retires ownership synchronously, so late key-up/duplicate blur cannot stage it twice.
             if (!state.focused) {
+                if (wandReview) {
+                    const pending = stageHoldSelections.get("wand");
+                    const count = pending ? selectedMouseStageItems(pending, wandReview.mode === "changes").length : 0;
+                    mouseDebug(`Magic Wand review ended on focus loss without confirmation; ${count} pending, nothing staged.`);
+                }
                 for (const id of wandPending.keys()) { retireWand(id); }
                 wandReview = undefined;
                 void stageHeldSelectionOnFocusLoss();

@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.10.2
+
+- Fixed Review changes after a jump to another file during a hold. The next review step moves 👀 to the file under review. Moving on adds it to the stage set and keeps earlier marks. Skipped files stay out.
+
 ## 1.10.1
 
 - When you turn the Magic Wand past the first or last change and stage the batch, Better Git opens the nearest remaining unstaged file in the same worktree. Your next hold shows 👀 on that file.

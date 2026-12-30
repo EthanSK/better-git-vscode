@@ -2,11 +2,16 @@
 // History guard: Ethan corrected "stage while scrolling" to ADD TO THE SET (2026-10-02), never Git add on
 // each ratchet. His subsequent reverse-removal and eyes-preview decisions apply to this SAME set in both
 // modes. A terminal review step or the wand's explicit mode switch confirms the current preview.
+type MarkOrigin = "earlier" | "current";
+
 export interface MouseStageSelection<T> {
     readonly items: readonly T[];
     readonly cursorIndex: number;
     readonly initialDirection: "next" | "previous";
-    readonly selectedIndices: readonly number[];
+    // Preserve earlier marks when backtracking through a new range. Badges and release read the
+    // same entry for each file. Found and fixed by GPT-6.3 Astra.
+    readonly marks: ReadonlyMap<number, MarkOrigin>;
+    readonly jumpStartIndex?: number;
     readonly rebaseDirectionAtEndpoint?: boolean;
     // Only moving past the worktree edge gives an approved file a direction to continue in.
     // A Wand mode switch also approves the file, without asking to move. — GPT-6.3 Astra
@@ -22,32 +27,50 @@ export const createMouseStageSelection = <T>(
     if (!Number.isInteger(anchorIndex) || anchorIndex < 0 || anchorIndex >= items.length) {
         return undefined;
     }
-    return { items, cursorIndex: anchorIndex, initialDirection, selectedIndices: [anchorIndex], rebaseDirectionAtEndpoint };
+    return { items, cursorIndex: anchorIndex, initialDirection, marks: new Map([[anchorIndex, "current"]]), rebaseDirectionAtEndpoint };
+};
+
+// Ethan: when I leave a reviewed file, add it to the stage set. A click can move the editor away
+// from 👀 during the same hold. Adopt only the file where review actually resumes, never intermediate
+// tabs. The first real crossing here chooses direction, even if earlier marks are still present.
+// Found and fixed by GPT-6.3 Astra.
+export const resumeMouseStagePreview = <T>(
+    selection: MouseStageSelection<T>, currentIndex: number
+): MouseStageSelection<T> | undefined => {
+    if (!Number.isInteger(currentIndex) || currentIndex < 0 || currentIndex >= selection.items.length) {
+        return undefined;
+    }
+    if (currentIndex === selection.cursorIndex) { return selection; }
+    const marks = new Map<number, MarkOrigin>();
+    for (const index of selection.marks.keys()) { marks.set(index, "earlier"); }
+    if (!marks.has(currentIndex)) { marks.set(currentIndex, "current"); }
+    return { ...selection, marks, cursorIndex: currentIndex, jumpStartIndex: currentIndex, reviewedEndpoint: undefined };
 };
 
 // Ethan: reversing the direction that built a range must remove the file being left, even after switching
 // eyes <-> explosion mode. Both modes edit this one set; mode toggles never rebuild a remembered old range.
 const moveToMouseStageItem = <T>(
-    selection: MouseStageSelection<T>, currentIndex: number, cursorIndex: number
+    selection: MouseStageSelection<T>, cursorIndex: number
 ): MouseStageSelection<T> => {
+    const currentIndex = selection.cursorIndex;
     if (currentIndex === cursorIndex) { return selection; }
-    const marked = new Set(selection.selectedIndices);
+    const marks = new Map(selection.marks);
     const direction = cursorIndex > currentIndex ? "next" : "previous";
-    // Wand circles have no held Next/Previous button to choose a permanent direction.
-    // After undoing the range, either direction can start a new range from this endpoint.
-    // Physical mouse holds retain their existing fixed-direction behaviour.
-    const initialDirection = selection.rebaseDirectionAtEndpoint && marked.size === 1 && marked.has(currentIndex)
-        ? direction : selection.initialDirection;
-    if (direction === initialDirection) { marked.add(currentIndex); }
-    else { marked.delete(currentIndex); }
-    marked.add(cursorIndex);
-    return { ...selection, initialDirection, cursorIndex, selectedIndices: [...marked], reviewedEndpoint: undefined };
+    // A mouse keeps its direction after the first crossing. Wand and keyboard can turn either way
+    // again after backing up to the new starting file, regardless of marks from before the jump.
+    // Found and fixed by GPT-6.3 Astra.
+    const canChoose = currentIndex === selection.jumpStartIndex || (selection.rebaseDirectionAtEndpoint && marks.size === 1);
+    const initialDirection = canChoose ? direction : selection.initialDirection;
+    if (direction !== initialDirection && marks.get(currentIndex) === "current") { marks.delete(currentIndex); }
+    if (!marks.has(cursorIndex)) { marks.set(cursorIndex, "current"); }
+    return { ...selection, initialDirection, cursorIndex, marks, reviewedEndpoint: undefined,
+        jumpStartIndex: selection.rebaseDirectionAtEndpoint ? selection.jumpStartIndex : undefined };
 };
 
 export const moveMouseStageSelection = <T>(
     selection: MouseStageSelection<T>,
     delta: -1 | 1
-): MouseStageSelection<T> => moveToMouseStageItem(selection, selection.cursorIndex,
+): MouseStageSelection<T> => moveToMouseStageItem(selection,
     Math.max(0, Math.min(selection.items.length - 1, selection.cursorIndex + delta)));
 
 // Ethan: an extra terminal step or the wand's mode switch confirms this file. Keep one approval marker
@@ -60,45 +83,36 @@ export const mouseStagePreviewIndex = <T>(selection: MouseStageSelection<T>): nu
 export const includeCurrentMouseStageItem = <T>(
     selection: MouseStageSelection<T>, currentIndex = selection.cursorIndex
 ): MouseStageSelection<T> | undefined => {
-    if (!Number.isInteger(currentIndex) || currentIndex < 0 || currentIndex >= selection.items.length) {
-        return undefined;
-    }
-    return { ...selection, cursorIndex: currentIndex,
-        selectedIndices: [...new Set([...selection.selectedIndices, currentIndex])],
-        reviewedEndpoint: selection.reviewedEndpoint?.index === currentIndex
-            ? selection.reviewedEndpoint : { index: currentIndex } };
+    const current = resumeMouseStagePreview(selection, currentIndex);
+    return current && { ...current, reviewedEndpoint: current.reviewedEndpoint ?? { index: currentIndex } };
 };
 
 export const selectedMouseStageItems = <T>(
     selection: MouseStageSelection<T>, excludeCurrent = false
 ): readonly T[] => {
-    const marked = new Set(selection.selectedIndices);
     // Ethan's eyes mode is a preview: releasing stages the reviewed files before this one, so he can stop
     // on a file that needs more analysis. File/explosion mode includes the endpoint. Compute this at finish
     // without mutating the shared selection, so switching modes midway preserves every earlier decision.
-    if (excludeCurrent && mouseStagePreviewIndex(selection) !== undefined) { marked.delete(selection.cursorIndex); }
-    return selection.items.filter((_, index) => marked.has(index));
+    const preview = excludeCurrent ? mouseStagePreviewIndex(selection) : undefined;
+    return selection.items.filter((_, index) => index !== preview && selection.marks.has(index));
 };
 
 export const planMouseStagePreviewBoundary = <T>(
     selection: MouseStageSelection<T>, currentIndex: number, direction: "next" | "previous"
 ): { selection: MouseStageSelection<T>; target?: T } | undefined => {
-    if (!Number.isInteger(currentIndex) || currentIndex < 0 || currentIndex >= selection.items.length) {
-        return undefined;
-    }
+    const current = resumeMouseStagePreview(selection, currentIndex);
+    if (!current) { return undefined; }
     const nextIndex = currentIndex + (direction === "next" ? 1 : -1);
     const hasTarget = nextIndex >= 0 && nextIndex < selection.items.length;
     if (!hasTarget) {
         // Only a real file-boundary callback approves this terminal file: viewing its final hunk alone does
         // not. Keep it pending until release, idempotent on further ratchets, and never wrap worktrees. A
         // manually opened terminal file is the endpoint too; do not invent a range through unvisited gaps.
-        return { selection: { ...selection, cursorIndex: currentIndex, reviewedEndpoint: { index: currentIndex, direction },
-            selectedIndices: [...new Set([...selection.selectedIndices, currentIndex])] } };
+        return { selection: { ...current, reviewedEndpoint: { index: currentIndex, direction } } };
     }
-    const cursorIndex = nextIndex;
     return {
-        selection: moveToMouseStageItem(selection, currentIndex, cursorIndex),
-        target: hasTarget ? selection.items[cursorIndex] : undefined,
+        selection: moveToMouseStageItem(current, nextIndex),
+        target: current.items[nextIndex],
     };
 };
 
@@ -108,12 +122,12 @@ export const planMouseStagePreviewBoundary = <T>(
 // stepped straight over it and the release left it behind. The pending SET must stay exactly what he
 // built, but the road AHEAD of him has to follow the live Changes list, like ordinary Next already does.
 //
-// Call this just before a step. It rebuilds ONLY the files strictly beyond `fromIndex` in the direction
-// of travel, in the live list's order:
+// Before an ordinary step rebuild only the files strictly beyond `fromIndex` in the direction of
+// travel. On a manual jump ("both") use the full live list and keep all marks, including the cursor:
 //   - a file that has become changed since the snapshot is added, so the next step lands on it;
 //   - an unmarked file that is no longer changed is dropped, so a step is not spent on (or, in eyes mode,
 //     blocked by) a file with nothing left to review;
-//   - every MARKED file, the cursor and everything at or behind `fromIndex` are kept untouched, even when
+//   - every MARKED file, the cursor and (on ordinary steps) everything behind it stay included, even when
 //     Git no longer lists them. Membership is Ethan's decision; only release, cancel or his own reverse
 //     movement may change it.
 // Matching is by `key` (the file URI), never by index, because adding or dropping a file shifts indices.
@@ -122,7 +136,7 @@ export const planMouseStagePreviewBoundary = <T>(
 export const reconcileMouseStageSelection = <T>(
     selection: MouseStageSelection<T>,
     fromIndex: number,
-    direction: "next" | "previous",
+    direction: "next" | "previous" | "both",
     liveItems: readonly T[],
     key: (item: T) => string
 ): { selection: MouseStageSelection<T>; fromIndex: number } => {
@@ -130,24 +144,28 @@ export const reconcileMouseStageSelection = <T>(
     if (!Number.isInteger(fromIndex) || fromIndex < 0 || fromIndex >= items.length) {
         return { selection, fromIndex };
     }
-    const forward = direction === "next";
+    const forward = direction !== "previous";
+    // A user can click a file that became changed after the hold began. At that jump refresh
+    // both sides, preserving every mark by URI. Ordinary steps still refresh only what is ahead.
+    // Found and fixed by GPT-6.3 Astra.
+    const boundary = direction === "both" ? -1 : fromIndex;
     // Think in travel order for both directions: "fixed" is the current file plus everything already
     // behind it, "ahead" is what the next steps will reach, nearest first.
-    const fixed = forward ? items.slice(0, fromIndex + 1) : items.slice(fromIndex);
-    const oldAhead = forward ? items.slice(fromIndex + 1) : items.slice(0, fromIndex).reverse();
+    const fixed = forward ? items.slice(0, boundary + 1) : items.slice(boundary);
+    const oldAhead = forward ? items.slice(boundary + 1) : items.slice(0, boundary).reverse();
     const live = forward ? liveItems : [...liveItems].reverse();
     const fixedKeys = new Set(fixed.map(key));
     // A resolved conflict may move from Merge Changes to Changes and sort below the file on screen.
     // Start at the displayed file, or the nearest surviving predecessor if that file left the list.
     const liveIndices = new Map(live.map((item, index) => [key(item), index]));
     let anchor: number | undefined;
-    for (let i = fromIndex; i >= 0 && i < items.length; i += forward ? -1 : 1) {
+    for (let i = boundary; i >= 0 && i < items.length; i += forward ? -1 : 1) {
         anchor = liveIndices.get(key(items[i]));
         if (anchor !== undefined) { break; }
     }
     const ahead = live.slice((anchor ?? -1) + 1).filter(item => !fixedKeys.has(key(item)));
     const aheadKeys = new Set(ahead.map(key));
-    const markedKeys = new Set(selection.selectedIndices.map(index => key(items[index])));
+    const markedKeys = new Set([...selection.marks.keys()].map(index => key(items[index])));
     // A marked file ahead that Git no longer lists keeps its place next to its old neighbours.
     oldAhead.forEach((item, index) => {
         const itemKey = key(item);
@@ -168,14 +186,21 @@ export const reconcileMouseStageSelection = <T>(
     if (cursorIndex === undefined) { return { selection, fromIndex }; }
     const endpoint = selection.reviewedEndpoint;
     const endpointIndex = endpoint && remap(endpoint.index);
+    const marks = new Map<number, MarkOrigin>();
+    for (const [index, owner] of selection.marks) {
+        const moved = remap(index);
+        if (moved === undefined) { return { selection, fromIndex }; }
+        marks.set(moved, owner);
+    }
     return {
         selection: {
             ...selection,
             items: nextItems,
             cursorIndex,
-            selectedIndices: selection.selectedIndices.map(remap).filter((index): index is number => index !== undefined),
+            marks,
+            jumpStartIndex: selection.jumpStartIndex === undefined ? undefined : remap(selection.jumpStartIndex),
             reviewedEndpoint: endpoint && endpointIndex !== undefined ? { ...endpoint, index: endpointIndex } : undefined,
         },
-        fromIndex: forward ? fromIndex : nextItems.length - fixed.length,
+        fromIndex: remap(fromIndex) ?? cursorIndex,
     };
 };

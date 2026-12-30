@@ -3,9 +3,11 @@ import * as assert from "assert";
 import {
     createMouseStageSelection,
     includeCurrentMouseStageItem,
+    mouseStagePreviewIndex,
     moveMouseStageSelection,
     planMouseStagePreviewBoundary,
     reconcileMouseStageSelection,
+    resumeMouseStagePreview,
     selectedMouseStageItems,
 } from "../../mouseStageSelection";
 
@@ -151,6 +153,67 @@ suite("Mouse stage selection", () => {
         assert.deepStrictEqual(selectedMouseStageItems(back.selection), ["a", "c"]);
         const nextBack = planMouseStagePreviewBoundary(back.selection, 2, "previous")!;
         assert.deepStrictEqual(selectedMouseStageItems(nextBack.selection), ["a", "b"]);
+    });
+
+    test("Eyes grows after leaving a different file even when the hold began the other way", () => {
+        const list = ["a", "gap", "c", "d", "e", "f"];
+        for (const rebase of [true, false]) {
+            const first = createMouseStageSelection(list, 0, "previous", rebase)!;
+            const resumed = resumeMouseStagePreview(first, 2)!;
+            assert.strictEqual(mouseStagePreviewIndex(resumed), 2);
+            assert.deepStrictEqual(selectedMouseStageItems(resumed, true), ["a"]);
+            const crossed = planMouseStagePreviewBoundary(first, 2, "next")!.selection;
+            assert.deepStrictEqual(crossed, planMouseStagePreviewBoundary(resumed, 2, "next")!.selection);
+            const further = planMouseStagePreviewBoundary(crossed, 3, "next")!.selection;
+            assert.deepStrictEqual(selectedMouseStageItems(further, true), ["a", "c", "d"]);
+            assert.deepStrictEqual(selectedMouseStageItems(first, true), []);
+            assert.strictEqual(resumeMouseStagePreview(further, 4), further);
+            assert.strictEqual(resumeMouseStagePreview(further, 6), undefined);
+        }
+    });
+
+    test("a new stretch can reverse past its own start while the prior batch stays marked", () => {
+        const list = ["a", "b", "gap", "d", "e", "f"];
+        const first = moveMouseStageSelection(createMouseStageSelection(list, 1, "previous", true)!, -1);
+        const across = planMouseStagePreviewBoundary(first, 4, "next")!.selection;
+        assert.deepStrictEqual(selectedMouseStageItems(across, true), ["a", "b", "e"]);
+        const back = moveMouseStageSelection(across, -1);
+        assert.deepStrictEqual(selectedMouseStageItems(back, true), ["a", "b"]);
+        const above = moveMouseStageSelection(back, -1);
+        assert.deepStrictEqual(selectedMouseStageItems(above, true), ["a", "b", "e"]);
+        const backAgain = moveMouseStageSelection(above, 1);
+        assert.deepStrictEqual(selectedMouseStageItems(backAgain, true), ["a", "b"]);
+        assert.deepStrictEqual(selectedMouseStageItems(moveMouseStageSelection(backAgain, 1), true), ["a", "b", "e"]);
+    });
+
+    test("reversing through earlier marks does not erase them or select untouched gaps", () => {
+        const list = ["a", "b", "c", "d", "e", "gap", "g"];
+        const first = moveMouseStageSelection(createMouseStageSelection(list, 2, "next", true)!, 1);
+        const resumed = planMouseStagePreviewBoundary(first, 0, "next")!.selection;
+        let retraced = resumed;
+        for (const step of [1, 1, 1, -1, -1, -1] as const) { retraced = moveMouseStageSelection(retraced, step); }
+        assert.deepStrictEqual(selectedMouseStageItems(retraced, true), ["a", "c", "d"]);
+    });
+
+    test("the new starting file and prior marks follow their URIs after a live insertion", () => {
+        const first = createMouseStageSelection(["a", "c", "d", "e"], 0, "previous", true)!;
+        const moved = planMouseStagePreviewBoundary(first, 2, "next")!.selection;
+        const live = reconcileMouseStageSelection(moved, 3, "previous", ["a", "b", "c", "d", "e"], item => item);
+        const back = moveMouseStageSelection(live.selection, -1);
+        const beyond = moveMouseStageSelection(back, -1);
+        assert.deepStrictEqual(selectedMouseStageItems(beyond, true), ["a", "d"]);
+        assert.strictEqual(beyond.items[beyond.cursorIndex], "c");
+    });
+
+    test("resuming on a newly changed file keeps older marks even when Git stopped listing one", () => {
+        const start = createMouseStageSelection(["c", "d", "e"], 1, "previous", true)!;
+        const held = moveMouseStageSelection(start, -1);
+        const live = reconcileMouseStageSelection(held, 0, "both", ["a", "b", "c", "e"], item => item);
+        assert.strictEqual(live.selection.items[live.fromIndex], "c");
+        const resumed = resumeMouseStagePreview(live.selection, live.selection.items.indexOf("a"))!;
+        const next = moveMouseStageSelection(resumed, 1);
+        assert.deepStrictEqual(selectedMouseStageItems(next, true), ["a", "c", "d"]);
+        assert.strictEqual(next.items[next.cursorIndex], "b");
     });
 
     test("eyes release omits only the final endpoint without changing the pending set", () => {
