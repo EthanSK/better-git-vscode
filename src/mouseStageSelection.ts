@@ -50,7 +50,7 @@ export const resumeMouseStagePreview = <T>(
 // Ethan: reversing the direction that built a range must remove the file being left, even after switching
 // eyes <-> explosion mode. Both modes edit this one set; mode toggles never rebuild a remembered old range.
 const moveToMouseStageItem = <T>(
-    selection: MouseStageSelection<T>, cursorIndex: number
+    selection: MouseStageSelection<T>, cursorIndex: number, isLive?: (item: T) => boolean
 ): MouseStageSelection<T> => {
     const currentIndex = selection.cursorIndex;
     if (currentIndex === cursorIndex) { return selection; }
@@ -59,19 +59,34 @@ const moveToMouseStageItem = <T>(
     // A mouse keeps its direction after the first crossing. Wand and keyboard can turn either way
     // again after backing up to the new starting file, regardless of marks from before the jump.
     // Found and fixed by GPT-6.3 Astra.
-    const canChoose = currentIndex === selection.jumpStartIndex || (selection.rebaseDirectionAtEndpoint && marks.size === 1);
+    // A marked file staged elsewhere stays in the set, but cannot pin the direction after
+    // backing up to the last live member. Keep the fixed mouse rule. Found and fixed by GPT-6.3 Astra.
+    const pivot = selection.jumpStartIndex;
+    const crossedPivot = pivot !== undefined && Math.min(currentIndex, cursorIndex) < pivot && pivot < Math.max(currentIndex, cursorIndex);
+    let canChoose = currentIndex === pivot || (selection.rebaseDirectionAtEndpoint && marks.size === 1);
+    if (!canChoose && selection.rebaseDirectionAtEndpoint && pivot === undefined && isLive && direction !== selection.initialDirection) {
+        canChoose = true;
+        for (const index of marks.keys()) {
+            if (index !== currentIndex && isLive(selection.items[index])) { canChoose = false; break; }
+        }
+    }
     const initialDirection = canChoose ? direction : selection.initialDirection;
     if (direction !== initialDirection && marks.get(currentIndex) === "current") { marks.delete(currentIndex); }
     if (!marks.has(cursorIndex)) { marks.set(cursorIndex, "current"); }
     return { ...selection, initialDirection, cursorIndex, marks, reviewedEndpoint: undefined,
-        jumpStartIndex: selection.rebaseDirectionAtEndpoint ? selection.jumpStartIndex : undefined };
+        jumpStartIndex: selection.rebaseDirectionAtEndpoint ? (crossedPivot ? cursorIndex : pivot) : undefined };
 };
 
+// Keep marks for release and Undo, but walk only rows that are still in Changes.
+// Found by GPT-6.3 Astra, Claude Opus 5.6 and Gemini 4 Neon. Fixed by GPT-6.3 Astra.
 export const moveMouseStageSelection = <T>(
-    selection: MouseStageSelection<T>,
-    delta: -1 | 1
-): MouseStageSelection<T> => moveToMouseStageItem(selection,
-    Math.max(0, Math.min(selection.items.length - 1, selection.cursorIndex + delta)));
+    selection: MouseStageSelection<T>, delta: -1 | 1, isLive?: (item: T) => boolean
+): MouseStageSelection<T> => {
+    for (let i = selection.cursorIndex + delta; i >= 0 && i < selection.items.length; i += delta) {
+        if (!isLive || isLive(selection.items[i])) { return moveToMouseStageItem(selection, i, isLive); }
+    }
+    return selection;
+};
 
 // Ethan: an extra terminal step or the wand's mode switch confirms this file. Keep one approval marker
 // for both its explosion badge and release membership; ordinary navigation clears it. — GPT-6.1 Sol
@@ -98,22 +113,18 @@ export const selectedMouseStageItems = <T>(
 };
 
 export const planMouseStagePreviewBoundary = <T>(
-    selection: MouseStageSelection<T>, currentIndex: number, direction: "next" | "previous"
+    selection: MouseStageSelection<T>, currentIndex: number, direction: "next" | "previous", isLive?: (item: T) => boolean
 ): { selection: MouseStageSelection<T>; target?: T } | undefined => {
     const current = resumeMouseStagePreview(selection, currentIndex);
     if (!current) { return undefined; }
-    const nextIndex = currentIndex + (direction === "next" ? 1 : -1);
-    const hasTarget = nextIndex >= 0 && nextIndex < selection.items.length;
-    if (!hasTarget) {
+    const moved = moveMouseStageSelection(current, direction === "next" ? 1 : -1, isLive);
+    if (moved === current) {
         // Only a real file-boundary callback approves this terminal file: viewing its final hunk alone does
         // not. Keep it pending until release, idempotent on further ratchets, and never wrap worktrees. A
         // manually opened terminal file is the endpoint too; do not invent a range through unvisited gaps.
         return { selection: { ...current, reviewedEndpoint: { index: currentIndex, direction } } };
     }
-    return {
-        selection: moveToMouseStageItem(current, nextIndex),
-        target: current.items[nextIndex],
-    };
+    return { selection: moved, target: moved.items[moved.cursorIndex] };
 };
 
 // Ethan (2026-11-19): "sometimes BetterGit is skipping ... file as I go down". His live log showed a

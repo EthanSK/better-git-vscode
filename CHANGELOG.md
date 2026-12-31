@@ -1,5 +1,11 @@
 # Change Log
 
+## 1.10.3
+
+- Review changes keeps your earlier marks if a file fails to open. A file you skip while it’s loading stays out of the stage set.
+- Switching modes with the Magic Wand recognises files added to Changes during the hold. Viewing the staged copy no longer selects unseen working edits.
+- You can go back past a file staged elsewhere. After a jump to the top or bottom, finishing review opens the nearest remaining file.
+
 ## 1.10.2
 
 - Fixed Review changes after a jump to another file during a hold. The next review step moves 👀 to the file under review. Moving on adds it to the stage set and keeps earlier marks. Skipped files stay out.

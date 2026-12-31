@@ -6857,6 +6857,151 @@ suite('SCM change navigation E2E', () => {
 	};
 	const badge = (rel: string) => extensionApi.getReviewDecorationBadge(wsUri(rel));
 
+	const wandReview = (direction: 'next' | 'previous') => {
+		const id = randomUUID();
+		let seq = 0;
+		return (phase: string, move = direction, mode = 'changes') => extensionApi.sampleReviewUri!(vscode.Uri.parse(
+			`vscode://ethansk.better-git-vscode/wand-review/${phase}?version=1&id=${id}&seq=${++seq}&direction=${move}&mode=${mode}`));
+	};
+
+	for (const sameFile of [true, false]) {
+		test(`Wand review mode rejects the staged copy of ${sameFile ? 'the current' : 'another'} file`, async () => {
+			const rel = 'committed/mod_a.txt', start = 'a.txt';
+			const uri = write(rel, 'approved');
+			git(`add ${rel}`);
+			write(rel, 'unreviewed working edit'); write(start, start);
+			await refreshUntil(() => inIndex(rel) && inWorkingTree(rel) && isUntracked(start), 'both versions');
+			const before = git('write-tree');
+			if (sameFile) { await openWorkingDiffAt(rel, 0); } else { await openPlainAt(start, 0); }
+			await focusIsolatedTestWindow();
+			const send = wandReview('next');
+			try {
+				await send('begin');
+				const preview = sameFile ? rel : start;
+				assert.strictEqual(badge(preview), '👀');
+				await vscode.commands.executeCommand('vscode.diff', toGitUri(uri, 'HEAD'), toGitUri(uri, ''), 'staged side');
+				await extensionApi.whenReviewDecorationSettled();
+				const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+				assert.ok(input instanceof vscode.TabInputTextDiff && input.modified.scheme === 'git');
+				await send('mode', 'next', 'files');
+				assert.strictEqual(badge(preview), '👀', 'reject the mode switch too');
+				await send('finish', 'next', 'files'); await extensionApi.whenStageTransactionsSettled();
+				assert.strictEqual(git('write-tree'), before);
+				assert.strictEqual(git('show :' + rel), 'approved');
+			} finally { await send('cancel'); }
+		});
+	}
+
+	test('Wand review mode confirms a newly changed file without filling the gap', async () => {
+		const start = 'a.txt', gap = 'b.txt', added = 'c.txt';
+		write(start, start); write(gap, gap);
+		await refreshUntil(() => isUntracked(start) && isUntracked(gap), 'original changes');
+		await openPlainAt(start, 0); await focusIsolatedTestWindow();
+		const send = wandReview('next');
+		try {
+			await send('begin'); assert.strictEqual(badge(start), '👀');
+			write(added, added);
+			await refreshUntil(() => isUntracked(added), 'new row');
+			await openPlainAt(added, 0); await expectActiveTab(added);
+			await send('mode', 'next', 'files');
+			assert.strictEqual(badge(added), '💥💥');
+			assert.strictEqual(git('diff --cached --name-only'), '');
+			await send('finish', 'next', 'files'); await extensionApi.whenStageTransactionsSettled();
+			assert.strictEqual(git('diff --cached --name-only'), [start, added].join('\n'));
+			await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+			assert.strictEqual(git('diff --cached --name-only'), '');
+		} finally { await send('cancel'); }
+	});
+
+	for (const direction of ['next', 'previous'] as const) {
+		test(`Eyes terminal release after a jump picks the nearest file going ${direction}`, async () => {
+			const files = ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt'];
+			const [start, , , nearest, edge] = direction === 'next' ? files : [...files].reverse();
+			for (const file of files) { write(file, file); }
+			await refreshUntil(() => files.every(isUntracked), 'files for terminal jump');
+			await openPlainAt(start, 0); await focusIsolatedTestWindow();
+			const send = wandReview(direction);
+			try {
+				await send('begin'); assert.strictEqual(badge(start), '👀');
+				await openPlainAt(edge, 0); await expectActiveTab(edge);
+				await send('step'); assert.strictEqual(badge(edge), '💥💥');
+				await send('finish'); await extensionApi.whenStageTransactionsSettled();
+				assert.strictEqual(git('diff --cached --name-only'), [start, edge].sort().join('\n'));
+				await expectActiveTab(nearest);
+				await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+				assert.strictEqual(git('diff --cached --name-only'), '');
+			} finally { await send('cancel'); }
+		});
+	}
+
+	test('Keyboard review backs past an externally staged mark and can change direction again', async () => {
+		const files = ['a.txt', 'b.txt', 'c.txt', 'd.txt'];
+		const [outside, start, gone, last] = files;
+		for (const file of files) { write(file, file); }
+		await refreshUntil(() => files.every(isUntracked), 'changes before external staging');
+		await openPlainAt(start, 0); await focusIsolatedTestWindow();
+		try {
+			await keyboardReview.begin('next'); await keyboardReview.step('next'); await keyboardReview.step('next');
+			assert.strictEqual(badge(last), '👀'); assert.strictEqual(badge(gone), '💥💥');
+			git('add ' + gone);
+			await refreshUntil(() => inIndex(gone) && !isUntracked(gone), 'external stage');
+			const external = git('write-tree');
+			await keyboardReview.step('previous'); await expectActiveTab(start);
+			await keyboardReview.step('previous'); await expectActiveTab(outside);
+			assert.strictEqual(badge(start), '💥💥');
+			await keyboardReview.finish(); await extensionApi.whenStageTransactionsSettled();
+			assert.strictEqual(git('diff --cached --name-only'), [start, gone].join('\n'));
+			await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+			assert.strictEqual(git('write-tree'), external, 'Undo leaves the external stage intact');
+		} finally { await keyboardReview.cancel(); }
+	});
+
+	for (const mode of ['changes', 'files']) {
+		test(`Wand review keeps prior marks through a failed open in ${mode}`, async () => {
+			const files = ['a.txt', 'b.txt', 'c.txt'];
+			const [first, second, missed] = files;
+			for (const file of files) { write(file, file); }
+			await refreshUntil(() => files.every(isUntracked), 'three review files');
+			await openPlainAt(first, 0); await focusIsolatedTestWindow();
+			const send = wandReview('next');
+			const command = vscode.commands.executeCommand, show = vscode.window.showTextDocument;
+			let attempts = 0, during: ReturnType<typeof badge>;
+			try {
+				await send('begin', 'next', mode); await send('step', 'next', mode);
+				await expectActiveTab(second);
+				assert.strictEqual(badge(first), '💥💥');
+				try {
+					vscode.commands.executeCommand = async function <T>(id: string, ...args: unknown[]): Promise<T> {
+						if (id === 'git.openChange' && args[0] instanceof vscode.Uri && args[0].path === wsUri(missed).path) {
+							during = badge(missed); attempts++; return undefined as T;
+						}
+						return command<T>(id, ...args);
+					};
+					vscode.window.showTextDocument = new Proxy(show, {
+						apply(target, receiver, args) {
+							if (args[0] instanceof vscode.Uri && args[0].path === wsUri(missed).path) {
+								attempts++; throw new Error('fixture refused the fallback open');
+							}
+							return Reflect.apply(target, receiver, args);
+						},
+					});
+					await send('step', 'next', mode);
+				} finally {
+					vscode.commands.executeCommand = command;
+					vscode.window.showTextDocument = show;
+				}
+				assert.strictEqual(attempts, 2);
+				assert.ok(during !== '👀' && during !== '💥💥', 'the file has not appeared yet');
+				assert.strictEqual(badge(first), '💥💥');
+				assert.strictEqual(badge(second), mode === 'changes' ? '👀' : '💥💥');
+				await send('finish', 'next', mode); await extensionApi.whenStageTransactionsSettled();
+				assert.strictEqual(git('diff --cached --name-only'), mode === 'changes' ? first : [first, second].join('\n'));
+				await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+				assert.strictEqual(git('diff --cached --name-only'), '');
+			} finally { await send('cancel'); }
+		});
+	}
+
 	for (const source of ['wand', 'keyboard', 'corsair', 'razer'] as const) {
 		for (const direction of ['next', 'previous'] as const) {
 			test(`Eyes keeps collecting after a manual jump for ${source} going ${direction}`, async () => {
@@ -6866,10 +7011,7 @@ suite('SCM change navigation E2E', () => {
 				const original = direction === 'next' ? 'previous' : 'next';
 				const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(letter => `jump_${source}_${direction}_${letter}.txt`);
 				const [first, second, third, gap, start, next, last] = direction === 'next' ? files : [...files].reverse();
-				const id = randomUUID();
-				let seq = 0;
-				const wand = (phase: string, move = original) => extensionApi.sampleReviewUri!(vscode.Uri.parse(
-					`vscode://ethansk.better-git-vscode/wand-review/${phase}?version=1&id=${id}&seq=${++seq}&direction=${move}&mode=changes`));
+				const wand = wandReview(original);
 				const step = (move: 'next' | 'previous') => source === 'wand' ? wand('step', move)
 					: source === 'keyboard' ? keyboardReview.step(move)
 					: vscode.commands.executeCommand('better-git-vscode.navigate-mouse-stage-preview', source, move);

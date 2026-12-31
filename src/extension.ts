@@ -219,6 +219,9 @@ type MouseHoldRequest = MouseHoldChordState & {
     startedAtMs: number;
     scmOrder?: ScmReviewOrder;
     releaseQueued?: boolean;
+    // A ratchet can be waiting for VS Code when release arrives. Show ⏳ for that exact
+    // move, but only a successful open can give it to Git. Found and fixed by GPT-6.3 Astra.
+    openingSelection?: MouseStageSelection<FileChange>;
     excludePreviewOnRelease?: boolean;
     eyesWheel?: { at: number; direction: "next" | "previous"; stepped: boolean };
     // Recent delivered Eyes detents of this hold, reset with `eyesWheel`; only wheel-click Play reads them.
@@ -2217,7 +2220,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             },
         };
     };
-    const selectionUris = (selection: ActiveMouseStageSelection | undefined): vscode.Uri[] =>
+    const selectionUris = (selection: MouseStageSelection<FileChange> | undefined): vscode.Uri[] =>
         selection ? selectedMouseStageItems(selection).map(change => change.uri) : [];
     // Ethan: "maybe have a new emoji for this if there've been changes while it's being held for staging."
     // ⚠️ is a marked file that changed on disk after he marked it. Marks only ever change together with a badge
@@ -2368,6 +2371,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         const selection = stageHoldSelections.get(source);
         if (selection?.request === request) { releasedStageSelections.set(request, selection); }
         clearStageHoldFeedback(source);
+        if (request.openingSelection) { reviewDecoEmitter.fire(selectionUris(request.openingSelection)); }
     };
     // Ethan's "waiting to be adding" cue belongs to the released transaction, including its queue wait.
     // Keep its exact marked set visible until that transaction settles; this never changes Git or Undo.
@@ -2402,6 +2406,26 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         }
         mouseDebug(`${mouseSourceLabel(source)} stage preview mode ${enabled ? "on" : "off"}.`);
     };
+    // A double-click and a review step must agree on the working file. A staged copy can share
+    // its path and a new file may have appeared since the hold began. Never adopt a loading tab.
+    // Found by GPT-6.3 Astra, Claude Opus 5.6, Claude Fable 5.2 and Gemini 4 Neon. Fixed by GPT-6.3 Astra.
+    const resumeWorkingSelection = (selection: ActiveMouseStageSelection, shown: vscode.Uri, active: ActiveChange | null) => {
+        const held = selection.items[selection.cursorIndex].uri;
+        const repo = repositoryForReviewUri(held);
+        if (!repo || !active || active.staged === true || active.path !== shown.path
+            || (vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputTextDiff && !visibleEditorForActiveTab())) {
+            return undefined;
+        }
+        const key = shown.toString();
+        const changes = repositoryFileChanges(repo, active.staged === null);
+        const live = distinctUnstagedChanges(changes);
+        if (!live.some(change => fileChangeKey(change) === key)
+            || (active.staged === null && changes.some(change => change.staged && fileChangeKey(change) === key))) {
+            return undefined;
+        }
+        const fresh = reconcileMouseStageSelection(selection, selection.cursorIndex, "both", live, fileChangeKey).selection;
+        return resumeMouseStagePreview(fresh, fresh.items.findIndex(change => fileChangeKey(change) === key));
+    };
     transitionWandReviewMode = async mode => {
         const request = mouseHoldRequests.get("wand");
         const ownsReview = () => request?.active && !request.releaseQueued && request === latestMouseHoldRequest
@@ -2411,13 +2435,14 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         await serializeChangeNavigation(async check => {
             const selection = activeStageSelection("wand", request);
             if (!vscode.window.state.focused || !ownsReview() || selection?.request !== request) { return; }
-            const currentUri = await getActiveFileUri();
+            const currentUri = await currentReviewFileUriAsync();
+            const active = currentUri && await getActiveChange(currentUri);
             check();
-            if (!ownsReview() || activeStageSelection("wand", request) !== selection) { return; }
-            const currentIndex = selection.items.findIndex(change => change.uri.toString() === currentUri?.toString());
-            const included = includeCurrentMouseStageItem(selection, currentIndex);
+            if (!ownsReview() || !vscode.window.state.focused || activeStageSelection("wand", request) !== selection) { return; }
+            const current = currentUri && resumeWorkingSelection(selection, currentUri, active ?? null);
+            const included = current && includeCurrentMouseStageItem(current);
             if (!included) {
-                mouseDebug("Magic Wand mode change ignored, current file is outside the pending selection's worktree.");
+                mouseDebug("Magic Wand mode unchanged, no confirmed working file in the held worktree.");
                 return;
             }
             // Ethan's double-click changes Review Changes / Stage Files in the SAME pending selection.
@@ -2450,6 +2475,16 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             selection.initialDirection === "previous" ? selected[0] : selected[selected.length - 1];
         return { changes: selected, lastStaged: lastStaged?.uri, completedEyesDirection: completedEyes?.direction };
     };
+    // Do not move 👀 or add a file to Ethan's stage set until the target really opened.
+    // A release queued during the open still owns the same selection. Cancel and blur do not.
+    // Found by Claude Opus 5.6 and Claude Fable 5.2. Fixed by GPT-6.3 Astra.
+    const acceptHeldMove = (source: MouseReviewSource, request: MouseHoldRequest,
+        before: ActiveMouseStageSelection, after: ActiveMouseStageSelection): boolean => {
+        if (activeStageSelection(source, request) !== before || (!request.active && !request.releaseQueued)) { return false; }
+        setActiveStageSelection(source, request, after);
+        if (!request.releaseQueued) { reviewDecoEmitter.fire([...selectionUris(before), ...selectionUris(after)]); }
+        return true;
+    };
     adjustStageHoldSelectionRequest = (source, direction) => {
         // Like eyes ratchets, admit file ratchets before release and keep their exact request.
         const request = mouseHoldRequests.get(source);
@@ -2473,7 +2508,6 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 mouseDebug(`${mouseSourceLabel(source)} stage selection wheel ignored, no stage-ready hold is active.`);
                 return;
             }
-            const before = selectionUris(selection);
             // Ethan (2026-11-19) "skipping file as I go down": step along the LIVE Changes list, not the
             // list frozen when the hold began. Only the unmarked files beyond the cursor are refreshed;
             // the marked set, the cursor and everything behind it stay exactly as he built them.
@@ -2482,10 +2516,9 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             const current = live
                 ? reconcileMouseStageSelection(selection, selection.cursorIndex, direction === "up" ? "previous" : "next", live, fileChangeKey).selection
                 : selection;
-            const moved = { ...moveMouseStageSelection(current, direction === "up" ? -1 : 1), request };
-            setActiveStageSelection(source, request, moved);
-            const after = selectionUris(moved);
-            if (!request.releaseQueued) { reviewDecoEmitter.fire([...before, ...after]); }
+            const liveKeys = live && new Set(live.map(fileChangeKey));
+            const moved = { ...moveMouseStageSelection(current, direction === "up" ? -1 : 1,
+                liveKeys && (item => liveKeys.has(fileChangeKey(item)))), request };
             const preview = moved.items[moved.cursorIndex];
             // Compare with the refreshed list: adding or dropping a file above the cursor shifts indices.
             if (preview && moved.cursorIndex !== current.cursorIndex) {
@@ -2493,12 +2526,21 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 // Keep that delayed, same-target transition owned by this live hold so it cannot cancel the
                 // range before the next wheel detent arrives. Other targets supersede only queued navigation.
                 ownedMouseStagePreview = { request, uri: preview.uri.toString() };
-                if (!(await openNavigationTarget(preview, check))) { return; }
+                request.openingSelection = moved;
+                try {
+                    if (!(await openNavigationTarget(preview, check, false, false,
+                        () => acceptHeldMove(source, request, selection, moved)))) { return; }
+                } finally {
+                    request.openingSelection = undefined;
+                    if (request.releaseQueued && activeStageSelection(source, request) !== moved) {
+                        reviewDecoEmitter.fire([...selectionUris(moved), ...selectionUris(selection)]);
+                    }
+                }
                 if (direction === "down") { await landChangeForForwardReview(preview, check); }
                 else { adoptLandedReviewPosition(preview, check); } // Preserve file-mode reverse preview behavior.
                 requestCurrentHunkOverviewMarkerRefresh();
             }
-            mouseDebug(`${mouseSourceLabel(source)} stage selection moved ${direction}; ${after.length} ${after.length === 1 ? "file" : "files"} selected${preview ? `, previewing ${path.basename(preview.uri.fsPath)}` : ""}.`);
+            mouseDebug(`${mouseSourceLabel(source)} stage selection moved ${direction}; ${moved.marks.size} ${moved.marks.size === 1 ? "file" : "files"} selected${preview ? `, previewing ${path.basename(preview.uri.fsPath)}` : ""}.`);
         });
     };
     navigateStageHoldPreviewRequest = (source, direction, inactive, fastWheel = false, playback) => {
@@ -2548,21 +2590,12 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 return;
             }
             if (shown && shown.toString() !== held.toString()) {
-                const changes = await getFileChanges(held);
-                check();
-                const key = shown.toString();
-                const live = distinctUnstagedChanges(changes);
-                if (!active || !live.some(change => fileChangeKey(change) === key)
-                    || (active.staged === null && changes.some(change => change.staged && fileChangeKey(change) === key))
-                    || (wheelTab?.input instanceof vscode.TabInputTextDiff && !visibleEditorForActiveTab())
-                    || !vscode.window.state.focused || wheelGroup.activeTab !== wheelTab
+                const resumed = resumeWorkingSelection(selection, shown, active ?? null);
+                if (!resumed || !vscode.window.state.focused || wheelGroup.activeTab !== wheelTab
                     || request !== latestMouseHoldRequest || activeStageSelection(source, request) !== selection) {
                     mouseDebug(`${mouseSourceLabel(source)} Eyes kept its marks; the displayed file is not ready for review.`);
                     return;
                 }
-                const fresh = reconcileMouseStageSelection(selection, selection.cursorIndex, "both", live, fileChangeKey).selection;
-                const resumed = resumeMouseStagePreview(fresh, fresh.items.findIndex(change => fileChangeKey(change) === key));
-                if (!resumed) { return; }
                 const before = selectionUris(selection);
                 selection = { ...resumed, request };
                 setActiveStageSelection(source, request, selection);
@@ -2599,25 +2632,28 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 const fresh = liveChanges.length
                     ? reconcileMouseStageSelection(selection, currentIndex, direction, liveChanges, fileChangeKey)
                     : { selection, fromIndex: currentIndex };
-                const plan = planMouseStagePreviewBoundary(fresh.selection, fresh.fromIndex, direction);
+                const plan = planMouseStagePreviewBoundary(fresh.selection, fresh.fromIndex, direction,
+                    item => live.has(fileChangeKey(item)));
                 // Unreachable for the valid index checked above; the ownership checks stay where they were,
                 // before the live read, so this change adds no new way for a boundary to be ignored.
                 if (!plan) { return; }
-                if (!live.has(selection.items[currentIndex].uri.toString()) || (plan.target && !live.has(plan.target.uri.toString()))) {
+                if (!live.has(selection.items[currentIndex].uri.toString())) {
                     mouseDebug(`${mouseSourceLabel(source)} stage preview boundary ignored, review file is no longer unstaged.`);
                     return;
                 }
-                const before = selectionUris(selection);
                 const nextSelection = { ...plan.selection, request };
-                setActiveStageSelection(source, request, nextSelection);
-                if (!request.releaseQueued) { reviewDecoEmitter.fire([...before, ...selectionUris(nextSelection)]); }
+                const accept = () => acceptHeldMove(source, request, selection, nextSelection);
                 if (plan.target) {
                     ownedMouseStagePreview = { request, uri: plan.target.uri.toString() };
                     if (direction === "previous") {
-                        if (!(await openNavigationTarget(plan.target, boundaryCheck))) { return; }
+                        if (!(await openNavigationTarget(plan.target, boundaryCheck, false, false, accept))) { return; }
                         await landChangeForBackwardReview(plan.target, boundaryCheck);
-                    } else { await openForwardNavigationTarget(plan.target, boundaryCheck); }
+                    } else {
+                        await openForwardNavigationTarget(plan.target, boundaryCheck, false, accept);
+                        if (activeStageSelection(source, request) !== nextSelection) { return; }
+                    }
                 } else {
+                    if (!accept()) { return; }
                     // Native diff commands wrap within the same file. At the outer
                     // worktree boundary retain the review position instead.
                     await restoreMouseReviewView({ ...origin, change: selection.items[currentIndex], view: preWheelView },
@@ -3026,7 +3062,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         provideFileDecoration(uri) {
             if (vscode.workspace.getConfiguration("better-git-vscode").get<string>("currentFileBadge", "🔥🔥")
                 && [...releasedStageSelections].some(([request, selection]) =>
-                    selectedMouseStageItems(selection, request.excludePreviewOnRelease)
+                    selectedMouseStageItems(request.openingSelection ?? selection, request.excludePreviewOnRelease)
                         .some(change => change.uri.path.toLowerCase() === uri.path.toLowerCase()))) {
                 return { badge: "⏳", propagate: false };
             }
@@ -5012,7 +5048,7 @@ const landChangeForForwardReview = async (
 // Own suppression through the complete open + landing, not just git.openChange's promise: its editor
 // events can otherwise restore the old midpoint between those phases. No timer or input queue is added.
 const openForwardNavigationTarget = async (
-    entry: FileChange, check: NavigationCheckpoint, closeCurrent = false,
+    entry: FileChange, check: NavigationCheckpoint, closeCurrent = false, acceptHeldOpen?: () => boolean,
 ): Promise<void> => {
     const key = entry.uri.toString();
     // An explicit command can supersede an older queued open. Count scopes by exact file so either
@@ -5020,7 +5056,7 @@ const openForwardNavigationTarget = async (
     startingReviewFiles.set(key, (startingReviewFiles.get(key) ?? 0) + 1);
     if (pendingReviewPosition?.view.fileUri === key) { pendingReviewPosition = undefined; }
     try {
-        if (!(await openNavigationTarget(entry, check, closeCurrent))) { return; }
+        if (!(await openNavigationTarget(entry, check, closeCurrent, false, acceptHeldOpen))) { return; }
         trackUnstagedReviewPosition();
         await landChangeForForwardReview(entry, check, true);
         check();
@@ -6475,7 +6511,7 @@ const observeNavigationTab = (): void => {
 // waits remain cancellable; otherwise a slow diff could consume a manually chosen file as its target.
 // Return false on a superseded preparation so callers also skip their landing/viewport changes. — GPT-6.1 Sol
 const openNavigationTarget = async (entry: FileChange, check: NavigationCheckpoint, closeCurrent = false,
-    preserveFocus = false): Promise<boolean> => {
+    preserveFocus = false, acceptHeldOpen?: () => boolean): Promise<boolean> => {
     check();
     observeNavigationTab();
     // Explicit file commands are a new user intention, not part of a queued change burst.
@@ -6505,6 +6541,10 @@ const openNavigationTarget = async (entry: FileChange, check: NavigationCheckpoi
             && (await currentReviewFileUriAsync())?.toString() === entry.uri.toString()) {
             await vscode.window.tabGroups.close(previousTab, true);
         }
+    } catch (error) {
+        if (!acceptHeldOpen || error instanceof NavigationSuperseded) { throw error; }
+        mouseDebug(`Held review kept its marks after a failed open: ${String(error)}`);
+        return false;
     } finally {
         observeNavigationTab();
         navigationOwnTabChange = false;
@@ -6512,11 +6552,17 @@ const openNavigationTarget = async (entry: FileChange, check: NavigationCheckpoi
     if (currentReviewFileUri()?.toString() !== entry.uri.toString()) {
         // Opaque image tabs need the existing async path resolver.
         const shown = await currentReviewFileUriAsync();
-        if (shown?.toString() !== entry.uri.toString()) { invalidateChangeNavigation(); return false; }
+        if (shown?.toString() !== entry.uri.toString()) {
+            // A failed held preview must not finish or retire the entire batch.
+            // Found by Claude Opus 5.6 and Claude Fable 5.2. Fixed by GPT-6.3 Astra.
+            invalidateChangeNavigation(!!acceptHeldOpen, "destination did not open");
+            return false;
+        }
         else { confirmOpenedReview(entry.uri, entry.staged); }
     }
+    const active = acceptHeldOpen && await getActiveChange(entry.uri);
     check();
-    return true;
+    return !acceptHeldOpen || (!!active && active.staged !== true && acceptHeldOpen());
 };
 
 // The native change command has already wrapped (and recentered) the departing diff when Better Git learns that a
@@ -6962,7 +7008,7 @@ const stageReviewHoldOrigin = (
                     }
                 }
                 await stageSelectedFilesAndAdvance(completion?.direction ?? completedEyesDirection ?? direction, selected, check, priorView,
-                    advance, lastStaged, true);
+                    advance, lastStaged, true, !completion && !!completedEyesDirection);
             }
             return; // An eyes-only selection is an empty batch, never a fallback stage of the origin.
         }
@@ -7337,7 +7383,8 @@ const stageSelectedFilesAndAdvance = async (
     priorView?: MouseReviewView,
     advance = true,
     lastStaged?: vscode.Uri,
-    capturedStage = false
+    capturedStage = false,
+    completedEyes = false
 ): Promise<boolean> => {
     if (selected.length === 0) { return false; }
     const worktreeGeneration = reviewWorktreeGeneration;
@@ -7357,8 +7404,12 @@ const stageSelectedFilesAndAdvance = async (
     // Use the current list only to choose where review continues after staging.
     const indices = selectedKeys.map(key => indexByUri.get(key))
         .filter((index): index is number => index !== undefined);
-    const first = indices.length ? Math.min(...indices) : 0;
-    const last = indices.length ? Math.max(...indices) : current.length - 1;
+    // A jump can leave unreviewed rows inside the batch. At a completed Eyes edge start
+    // from the file just reviewed, keeping ordinary Stage Files advancement unchanged.
+    // Found by GPT-6.3 Astra and Claude Opus 5.6. Fixed by GPT-6.3 Astra.
+    const endpoint = completedEyes && lastStaged ? indexByUri.get(lastStaged.toString()) : undefined;
+    const first = endpoint ?? (indices.length ? Math.min(...indices) : 0);
+    const last = endpoint ?? (indices.length ? Math.max(...indices) : current.length - 1);
     const selectedSet = new Set(selectedKeys);
     const before = current.slice(0, first).reverse().find(change => !selectedSet.has(change.uri.toString()));
     const after = current.slice(last + 1).find(change => !selectedSet.has(change.uri.toString()));

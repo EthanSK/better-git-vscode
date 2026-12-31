@@ -333,6 +333,38 @@ suite("Mouse stage selection", () => {
         assert.deepStrictEqual(selectedMouseStageItems(moved), ["b", "c", "d"]);
     });
 
+    test("a missing marked row cannot block the way back or lock the next direction", () => {
+        for (const order of [items, [...items].reverse()]) {
+            const [outside, start, gone, last] = order;
+            const isLive = (item: string) => item !== gone;
+            for (const freeDirection of [false, true]) {
+                const held = createMouseStageSelection(order, 1, "next", freeDirection)!;
+                const atLast = moveMouseStageSelection(moveMouseStageSelection(held, 1), 1);
+                const back = planMouseStagePreviewBoundary(atLast, 3, "previous", isLive)!;
+                assert.strictEqual(back.target, start);
+                assert.deepStrictEqual(selectedMouseStageItems(back.selection, true), [gone]);
+                assert.deepStrictEqual(moveMouseStageSelection(atLast, -1, isLive), back.selection);
+                const further = planMouseStagePreviewBoundary(back.selection, 1, "previous", isLive)!;
+                assert.strictEqual(further.target, outside);
+                assert.deepStrictEqual(selectedMouseStageItems(further.selection, true),
+                    freeDirection ? [start, gone] : [gone], "only the Wand and keyboard can reverse again here");
+                assert.deepStrictEqual(selectedMouseStageItems(atLast), [start, gone, last]);
+            }
+        }
+    });
+
+    test("skip a missing jump start without clearing previous marks or crossing the worktree edge", () => {
+        const held = createMouseStageSelection(items, 0, "next", true)!;
+        const jump = planMouseStagePreviewBoundary(held, 2, "next")!.selection;
+        const live = (file: string) => file !== "c";
+        const back = planMouseStagePreviewBoundary(jump, 3, "previous", live)!;
+        assert.strictEqual(back.target, "b");
+        assert.deepStrictEqual(selectedMouseStageItems(back.selection, true), ["a", "c"]);
+        const endpoint = planMouseStagePreviewBoundary(back.selection, 1, "next", item => item === "b")!;
+        assert.strictEqual(endpoint.target, undefined);
+        assert.deepStrictEqual(selectedMouseStageItems(endpoint.selection, true), ["a", "b", "c"]);
+    });
+
     test("a marked file ahead that Git no longer lists keeps its place and its membership", () => {
         // Built upward from d, so b, c and d are marked; walking back down has marked files ahead.
         let held = createMouseStageSelection(["a", "b", "c", "d", "e"], 3, "previous")!;
