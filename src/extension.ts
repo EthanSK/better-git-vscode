@@ -3525,9 +3525,13 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 if (openingReviewRoot) { takeOverWorktree("document-edit", event.document.uri); }
                 else { worktreePresentation.dispose("document-edit"); }
             }
-            // Stale hunk coordinates follow any content change, whoever made it.
             if (event.contentChanges.length) {
-                invalidateChangeNavigation(true, "reviewed document changed"); // Git hunk coordinates no longer describe the displayed revision.
+                // VS Code can reload the clean file we are leaving inside git.openChange. We have
+                // already crossed its last hunk. Don't cancel the pending move to the next file.
+                // The destination still has to open before 👀 moves. Found and fixed by GPT-6.3 Astra.
+                if (event.document.isDirty || event.document !== ownedMouseStagePreview?.departingDocument) {
+                    invalidateChangeNavigation(true, "reviewed document changed");
+                }
                 clearCurrentHunkOverviewMarker();
             }
         }),
@@ -6346,7 +6350,7 @@ let lastNavigationInvalidation = "none";
 let navigationTab: vscode.Tab | undefined;
 let navigationGroup: vscode.TabGroup | undefined;
 let navigationOwnTabChange = false;
-let ownedMouseStagePreview: { request: MouseHoldRequest; uri: string } | undefined;
+let ownedMouseStagePreview: { request: MouseHoldRequest; uri: string; departingDocument?: vscode.TextDocument } | undefined;
 let queuedNavigationOperations = 0;
 let navigationSettledAtMs = 0;
 const navigatedReviewEditors = new WeakSet<vscode.TextEditor>();
@@ -6522,9 +6526,11 @@ const openNavigationTarget = async (entry: FileChange, check: NavigationCheckpoi
     // pre-wrap view would otherwise be restored as a "revisit" and pin every later press at the old last change.
     if (departingReviewPosition?.fileUri === entry.uri.toString()) { departingReviewPosition = undefined; }
     const previousTab = closeCurrent ? vscode.window.tabGroups.activeTabGroup.activeTab : undefined;
+    const moving = acceptHeldOpen && ownedMouseStagePreview;
     try {
         const opened = await openChangeEntry(entry, preserveFocus, () => {
             check();
+            if (moving) { moving.departingDocument = visibleEditorForActiveTab()?.document; }
             navigationOwnTabChange = true;
             return true;
         });
@@ -6546,6 +6552,7 @@ const openNavigationTarget = async (entry: FileChange, check: NavigationCheckpoi
         mouseDebug(`Held review kept its marks after a failed open: ${String(error)}`);
         return false;
     } finally {
+        if (moving) { moving.departingDocument = undefined; }
         observeNavigationTab();
         navigationOwnTabChange = false;
     }

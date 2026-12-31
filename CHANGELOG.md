@@ -1,8 +1,9 @@
 # Change Log
 
-## 1.10.3
+## 1.10.4
 
 - Review changes keeps your earlier marks if a file fails to open. A file you skip while it’s loading stays out of the stage set.
+- If VS Code refreshes the file you’re leaving as the next file opens, your review now follows you to the next file.
 - Switching modes with the Magic Wand recognises files added to Changes during the hold. Viewing the staged copy no longer selects unseen working edits.
 - You can go back past a file staged elsewhere. After a jump to the top or bottom, finishing review opens the nearest remaining file.
 

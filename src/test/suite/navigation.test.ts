@@ -7141,6 +7141,41 @@ suite('SCM change navigation E2E', () => {
 		} finally { await keyboardReview.cancel(); }
 	});
 
+	test('Eyes records a completed crossing when VS Code reloads the departing file during open', async () => {
+		const first = 'reload_a.txt', second = 'reload_b.txt';
+		write(first, 'initial'); write(second, 'preview');
+		await refreshUntil(() => isUntracked(first) && isUntracked(second), 'files for reload');
+		const editor = await openPlainAt(first, 0);
+		await expectActiveTab(first); await focusIsolatedTestWindow();
+		const command = vscode.commands.executeCommand;
+		let reloaded = false;
+		try {
+			await keyboardReview.begin('next');
+			try {
+				vscode.commands.executeCommand = async function <T>(id: string, ...args: unknown[]): Promise<T> {
+					if (id === 'git.openChange' && args[0] instanceof vscode.Uri && args[0].path === wsUri(second).path) {
+						write(first, 'reloaded');
+						await poll(() => !editor.document.isDirty && editor.document.getText() === 'reloaded', 'clean disk reload');
+						reloaded = true;
+					}
+					return command<T>(id, ...args);
+				};
+				await keyboardReview.step('next');
+			} finally { vscode.commands.executeCommand = command; }
+			await expectActiveTab(second);
+			assert.ok(reloaded);
+			assert.strictEqual(badge(first), '💥💥');
+			assert.strictEqual(badge(second), '👀');
+			assert.strictEqual(git('diff --cached --name-only'), '');
+			await keyboardReview.finish(); await extensionApi.whenStageTransactionsSettled();
+			assert.strictEqual(git('diff --cached --name-only'), first);
+			assert.strictEqual(git('show :' + first), 'reloaded');
+			await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+			assert.strictEqual(git('diff --cached --name-only'), '');
+			assert.strictEqual(fs.readFileSync(path.join(ws, first), 'utf8'), 'reloaded');
+		} finally { await keyboardReview.cancel(); }
+	});
+
 	test('Eyes refuses a jump to the staged side of a partially staged file', async () => {
 		const rel = 'committed/mod_a.txt', first = 'batch_a.txt', second = 'batch_b.txt';
 		const uri = write(rel, 'already staged');
