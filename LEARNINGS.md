@@ -1,3 +1,13 @@
+## 2027-01-01 — Switching apps pauses a Wand review (1.10.6)
+
+The Receiver can close its stream before VS Code announces loss of focus. In the reported review, all 290 messages were acknowledged. The closed connection was treated as an explicit cancellation, clearing 32 marks and restoring the starting view. The opposite event order cleared the marks without the rewind. All four combinations of event order and review mode failed on 1.10.5.
+
+Retire the old input on either event, without restoring the starting view. Keep the last confirmed selection separate from any request, queued open or release. Display it through the existing badge and changed-file tracking paths. Resume only on a fresh Wand review in that open worktree, by working file identity. A different starting row must not approve the previous Eyes preview. Keep explicit cancellation final and leave mouse and keyboard release-to-stage alone.
+
+The regression matrix passed on 1.10.6, including both event orders, repeated switches, old packets, a jump, reversal, staging elsewhere and one exact Undo. The 32-file case is covered separately. — GPT-6.3 Astra
+
+The 1.10.6 Marketplace package passed publisher validation, public Gallery visibility and exact byte comparison. The downloaded build passed an isolated app switch with two simulated streams, a fresh confirmation and exact Undo. This covers the installed extension, not physical Wand acceptance.
+
 ## 2027-01-01 — Review needs a receipt from the active extension (1.10.5)
 
 A URL open can succeed while Better Git never sees a step or heartbeat. In
