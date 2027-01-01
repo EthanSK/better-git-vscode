@@ -1,3 +1,4 @@
+import { WAND_STREAM_CAPABILITY } from "./wandReviewStream";
 // Advertise registered mouse-review commands to Agentic Mouse without polling or inspecting installed files.
 // Each activation owns a unique receipt: an older dispose must never delete a newer same-PID activation.
 import { execFile } from "child_process";
@@ -126,7 +127,7 @@ export const createReviewHostCapability = (options: {
         const receipt: ReviewHostCapability = {
             schemaVersion: 1, extensionVersion: options.extensionVersion,
             capabilities: [ATOMIC_EYES_BEGIN_CAPABILITY, CONTINUOUS_EYES_REVIEW_CAPABILITY, CONTINUOUS_EYES_CLICK_CAPABILITY,
-                EXPLICIT_MOUSE_UNDO_CAPABILITY, EXPLICIT_MOUSE_CANCEL_CAPABILITY, RELEASE_CLICK_NAVIGATION_CAPABILITY],
+                EXPLICIT_MOUSE_UNDO_CAPABILITY, EXPLICIT_MOUSE_CANCEL_CAPABILITY, RELEASE_CLICK_NAVIGATION_CAPABILITY, WAND_STREAM_CAPABILITY],
             activationId, hostPid, hostStartTime, codePid, codeStartTime,
         };
         await fs.mkdir(options.directory, { recursive: true, mode: 0o700 });

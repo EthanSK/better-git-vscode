@@ -1,3 +1,4 @@
+import { WAND_STREAM_CAPABILITY } from "../../wandReviewStream";
 // Non-GUI checks for real process-bound capability receipts and activation/disposal races; run with npm test.
 import * as assert from "assert";
 import { execFileSync } from "child_process";
@@ -47,7 +48,7 @@ suite("Review host capability", () => {
             assert.strictEqual(receipt.hostPid, process.pid); assert.strictEqual(receipt.codePid, process.ppid);
             assert.deepStrictEqual(receipt.capabilities, [
                 ATOMIC_EYES_BEGIN_CAPABILITY, CONTINUOUS_EYES_REVIEW_CAPABILITY, CONTINUOUS_EYES_CLICK_CAPABILITY,
-                EXPLICIT_MOUSE_UNDO_CAPABILITY, EXPLICIT_MOUSE_CANCEL_CAPABILITY, RELEASE_CLICK_NAVIGATION_CAPABILITY,
+                EXPLICIT_MOUSE_UNDO_CAPABILITY, EXPLICIT_MOUSE_CANCEL_CAPABILITY, RELEASE_CLICK_NAVIGATION_CAPABILITY, WAND_STREAM_CAPABILITY,
             ]);
             assert.deepStrictEqual(Object.keys(receipt).sort(), ["schemaVersion", "extensionVersion", "capabilities", "activationId", "hostPid", "hostStartTime", "codePid", "codeStartTime"].sort());
             assert.strictEqual((await fs.stat(receiptPath)).mode & 0o777, 0o600);

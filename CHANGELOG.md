@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.10.5
+
+- Fixed a stall in Magic Wand Review changes and Stage files. With Wand Receiver 363 or later, each selection uses one connection. If the connection breaks, the unfinished selection is cancelled without staging.
+
 ## 1.10.4
 
 - Review changes keeps your earlier marks if a file fails to open. A file you skip while it’s loading stays out of the stage set.

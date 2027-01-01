@@ -2,6 +2,7 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as net from 'net';
 import { execFile, execFileSync, execSync } from 'child_process';
 import { promisify } from 'util';
 import { createHash, randomUUID } from 'crypto';
@@ -4028,6 +4029,99 @@ suite('SCM change navigation E2E', () => {
                 await vscode.commands.executeCommand('better-git-vscode.cancel-mouse-hold', source);
                 await config.update('experimentalMouseHoldNavigateOnButtonDown', previous, vscode.ConfigurationTarget.Global);
             }
+        });
+    }
+
+    for (const mode of ['changes', 'files'] as const) {
+        for (const outcome of ['finish', 'lost step', 'lost heartbeat', 'disconnect', 'switch away'] as const) {
+            test(`wand ordered stream ${mode} ${outcome} keeps one selection or cancels safely`, async function () {
+                if (process.platform !== 'darwin' || !process.getuid) { this.skip(); }
+                const ext = vscode.workspace.getConfiguration('extensions');
+                const previous = ext.inspect<string[]>('confirmedUriHandlerExtensionIds')?.globalValue;
+                await ext.update('confirmedUriHandlerExtensionIds', ['ethansk.better-git-vscode'], vscode.ConfigurationTarget.Global);
+                const id = randomUUID();
+                const directory = `/tmp/wand-review-${process.getuid!()}`;
+                fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+                assert.ok(fs.lstatSync(directory).isDirectory() && !(fs.statSync(directory).mode & 0o077));
+                let socket: net.Socket | undefined, received = '', closed = false;
+                const server = net.createServer(peer => {
+                    assert.ok(!socket, 'one connection for this selection');
+                    socket = peer;
+                    peer.on('error', () => { closed = true; });
+                    peer.on('close', () => { closed = true; });
+                    peer.on('data', bytes => received += String(bytes));
+                });
+                try {
+                    const names = ['sync_a.txt', 'sync_b.txt', 'sync_c.txt'];
+                    for (const name of names) { write(name, name); }
+                    await refreshUntil(() => names.every(isUntracked), 'stream fixtures');
+                    await openPlainAt(names[0], 0); await focusIsolatedTestWindow();
+                    await new Promise<void>((resolve, reject) => {
+                        server.once('error', reject);
+                        server.listen(`${directory}/${id}.sock`, resolve);
+                    });
+                    await deliverMouseUri('wand-review/connect', 'wand', `version=2&id=${id}`);
+                    await poll(() => !!socket, 'one native URL binds the targeted host');
+                    const frame = (phase: string, seq: number) =>
+                        `/wand-review/${phase}?version=1&id=${id}&seq=${seq}&direction=next&mode=${mode}\n`;
+                    const burst = frame('begin', 1) + frame('step', 2) + Array.from({ length: 90 }, (_, i) => frame('heartbeat', i + 3)).join('');
+                    socket!.write(burst.slice(0, 13));
+                    socket!.write(burst.slice(13));
+                    await poll(() => received.length === 92 && activeTabPath() === wsUri(names[1]).path, 'burst acknowledged and step delivered');
+                    assert.strictEqual(git('diff --cached --name-only'), '');
+                    if (outcome === 'disconnect') { socket!.destroy(); }
+                    else if (outcome === 'switch away') { await switchAwayFromIsolatedTestWindow(); await focusIsolatedTestWindow(); }
+                    else if (outcome === 'finish') { socket!.write(frame('finish', 93)); }
+                    else { socket!.write(frame(outcome === 'lost step' ? 'heartbeat' : 'step', 94) + frame('finish', 95)); }
+                    await poll(() => closed, 'release or failed stream closes both ends');
+                    if (outcome === 'finish') {
+                        assert.strictEqual(received, '+'.repeat(93));
+                        const expected = mode === 'changes' ? names[0] : names.slice(0, 2).join('\n');
+                        await poll(() => git('diff --cached --name-only') === expected, 'only confirmed files staged');
+                        await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+                    } else {
+                        await poll(() => !['👀', '💥💥'].includes(String(badge(names[1]))), 'interrupted hold cleared');
+                        for (const phase of ['step', 'finish']) {
+                            await extensionApi.sampleReviewUri!(vscode.Uri.parse('vscode://ethansk.better-git-vscode' + frame(phase, phase === 'step' ? 93 : 94).trim()));
+                        }
+                        const fresh = randomUUID();
+                        const send = (phase: string, seq: number) => extensionApi.sampleReviewUri!(vscode.Uri.parse(
+                            'vscode://ethansk.better-git-vscode' + frame(phase, seq).replace(id, fresh).trim()));
+                        await send('begin', 1); await send('step', 2);
+                        await poll(() => names.some(name => ['👀', '💥💥'].includes(String(badge(name)))), 'new selection works immediately');
+                        await send('cancel', 3);
+                    }
+                    assert.strictEqual(git('diff --cached --name-only'), '', 'no unintended index change');
+                } finally {
+                    socket?.destroy(); server.close();
+                    await ext.update('confirmedUriHandlerExtensionIds', previous, vscode.ConfigurationTarget.Global);
+                }
+            });
+        }
+    }
+    for (const reason of ['cancel', 'missing heartbeat'] as const) {
+        test(`wand legacy gap with ${reason} retires only that incomplete selection`, async () => {
+            const names = ['gap_a.txt', 'gap_b.txt'];
+            for (const name of names) { write(name, name); }
+            await refreshUntil(() => names.every(isUntracked), 'legacy gap fixtures');
+            await openPlainAt(names[0], 0); await focusIsolatedTestWindow();
+            const id = randomUUID();
+            const send = (phase: string, seq: number) => extensionApi.sampleReviewUri!(vscode.Uri.parse(
+                `vscode://ethansk.better-git-vscode/wand-review/${phase}?version=1&id=${id}&seq=${seq}&direction=next&mode=changes`));
+            await send('begin', 1); await send('step', 2);
+            assert.strictEqual(badge(names[1]), '👀');
+            if (reason === 'cancel') { await send('finish', 4); await send('cancel', 5); }
+            else {
+                // The recorded failure kept moving for 15 seconds after a hole.
+                // A bit of traffic every second must never keep it alive.
+                for (let seq = 4; seq <= 10; ++seq) {
+                    await send('step', seq);
+                    await new Promise(resolve => setTimeout(resolve, 1000));
+                }
+            }
+            await poll(() => !badge(names[1]), 'abandoned preview is cleared');
+            await send('heartbeat', 3); await send('finish', 11);
+            assert.strictEqual(git('diff --cached --name-only'), '', 'a late predecessor never releases a retired selection');
         });
     }
 

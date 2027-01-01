@@ -1,3 +1,20 @@
+## 2027-01-01 — Review needs a receipt from the active extension (1.10.5)
+
+A URL open can succeed while Better Git never sees a step or heartbeat. In
+a replay of the older code, either loss made later messages wait behind
+the missing sequence, then 64 pending packets retired the selection even
+though the sender was still moving. The generic cancel log did not prove
+that a button cancelled it. Do not infer which packet was lost from timing.
+
+Use one ordered connection per Wand selection when both sides advertise
+support. Receipt confirms admission, separate from Git completion. Close
+an interrupted selection without staging, even if a late finish arrives.
+Test losing each of step and heartbeat, focus loss, slow opens, touch pauses,
+bursts and an immediate fresh selection. For old Receivers, check inactivity
+and the age of a sequence gap separately. On the Mac Mini, three individual
+URL opens took 3.13 seconds while traffic continued. An idle timeout applied
+to a live gap rejected that valid mode transition. — GPT-6.3 Astra
+
 ## 2026-12-31 — Keep reviewed files through failed opens (1.10.4)
 
 The six cases below are fixed in 1.10.4. Check the active working side and the current Changes list when resuming a hold, including on a Wand mode switch. For a step that opens another file, keep the last confirmed selection until VS Code actually shows the destination. A release can arrive during that wait. Its queued progress badge must still appear immediately, but the proposed destination cannot reach Git before a successful open. A failed or interrupted open keeps earlier marks. Explicit cancellation still wins.

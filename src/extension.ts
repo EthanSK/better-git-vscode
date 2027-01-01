@@ -3,7 +3,8 @@
 // and later corrections to these code paths and their focused tests.
 import { MacScmReviewLookahead } from "./macScmReviewLookahead";
 import { ReviewDocumentWarmup } from "./gitReviewWarmup";
-import { parseWandReviewUri } from "./wandReviewUri";
+import { parseWandReviewUri, WandArrivals } from "./wandReviewUri";
+import { WandReviewStreams, wandStreamId } from "./wandReviewStream";
 import * as vscode from "vscode";
 // fs + path are only used by resolveWorktreeRootUri's FALLBACK path (the filesystem `.git` walk used when the
 // git extension API can't tell us which worktree owns a file). Node built-ins are available in the extension
@@ -1747,12 +1748,13 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     // Own-source ordered transport only; the existing review transaction owns
     // file membership, staging and Undo. A missing packet must never stage early.
     type WandPacket = NonNullable<ReturnType<typeof parseWandReviewUri>>;
-    type PendingWandInput = { received: number; packets: Map<number, WandPacket & { ready: boolean }> };
+    type PendingWandInput = { arrivals: WandArrivals; packets: Map<number, WandPacket & { ready: boolean }> };
     let wandReview: Pick<WandPacket, "id" | "seq" | "direction" | "mode"> | undefined;
     const wandPending = new Map<string, PendingWandInput>(), wandClosed = new Set<string>();
     let wandReviewQueue: Promise<void> = Promise.resolve();
     let transitionWandReviewMode: (mode: WandPacket["mode"]) => Promise<boolean> = async () => false;
     const retireWand = (id: string) => {
+        wandStreams.close(id);
         wandPending.delete(id);
         wandClosed.add(id);
         if (wandClosed.size > 64) { wandClosed.delete(wandClosed.values().next().value!); }
@@ -1762,55 +1764,63 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         wandReview = undefined;
         await cancelMouseNavigationHold("wand");
     };
-    // After release there may be no more heartbeats. Only a complete sequence through that release
-    // survives a slow editor. A gap, silence or cancellation still cannot stage an incomplete set.
-    // Found and fixed by GPT-6.3 Astra. — GPT-6.3 Astra
+    const breakWandReview = (id: string, reason: string) => {
+        if (wandClosed.has(id)) { return; }
+        const active = wandReview?.id === id;
+        const linked = wandPending.get(id)?.arrivals.streamed;
+        mouseDebug(`Magic Wand review stopped (${reason}). No release accepted.`);
+        retireWand(id);
+        if (active) { void cancelWandReview(); }
+        // The stream disconnect tells Receiver to close its review indicator. Older
+        // Receivers have no return path. Give the user an actionable message here.
+        if (linked === false && vscode.window.state.focused && (active || !wandReview)) {
+            void vscode.window.showWarningMessage("Magic Wand lost the review connection. Nothing was staged. Close review and open it again.");
+        }
+    };
     const expireWandInput = () => {
         const now = performance.now();
         for (const [id, pending] of wandPending) {
-            if (now - pending.received <= 3000) { continue; }
-            if (wandReview?.id !== id) { retireWand(id); continue; }
-            let seq = wandReview.seq + 1;
-            let next = pending.packets.get(seq);
-            while (next && next.phase !== "finish" && next.phase !== "cancel") {
-                next = pending.packets.get(++seq);
-            }
-            if (next?.phase !== "finish") { void cancelWandReview(); }
+            const failure = pending.arrivals.failure(now);
+            if (failure) { breakWandReview(id, failure); }
         }
     };
     const wandWatchdog = setInterval(expireWandInput, 500);
-    context.subscriptions.push({ dispose: () => { clearInterval(wandWatchdog); void cancelWandReview(); wandPending.clear(); } });
+    context.subscriptions.push({ dispose: () => {
+        clearInterval(wandWatchdog); wandStreams.dispose(); void cancelWandReview(); wandPending.clear();
+    } });
     const physicalMouseOwnsReview = () => latestMouseHoldRequest?.active
         && mouseHoldRequests.get("wand") !== latestMouseHoldRequest && mouseHoldRequests.get("keyboard") !== latestMouseHoldRequest;
-    // Record arrival before waiting for Git. The same bounded buffer owns retries, sequence gaps
-    // and liveness. Only the existing serialized handler makes each packet ready for execution.
-    // Found and fixed by GPT-6.3 Astra. — GPT-6.3 Astra
-    const receiveWandReview = (uri: vscode.Uri): Promise<void> => {
-        const parsed = parseWandReviewUri(uri);
-        if (!parsed || !vscode.window.state.focused) {
-            wandPending.clear();
-            return cancelWandReview();
-        }
+    // The very same ordered queue owns both transport versions. It is important to
+    // acknowledge arrival *before* a slow diff finishes, without skipping that diff.
+    const admitWandReview = (parsed: WandPacket, streamed: boolean): boolean => {
         expireWandInput();
-        if (wandClosed.has(parsed.id) || (wandReview?.id === parsed.id && parsed.seq <= wandReview.seq)) { return wandReviewQueue; }
+        if (wandClosed.has(parsed.id) || !vscode.window.state.focused) { return false; }
+        if (parsed.phase === "cancel" && !streamed) {
+            // Cancellation never needs an earlier step and must invalidate a
+            // paused or unconfirmed selection before a late gap can fill.
+            if (wandReview?.id === parsed.id) { void cancelWandReview(); }
+            else { retireWand(parsed.id); }
+            return true;
+        }
         if (parsed.phase === "begin" && (parsed.seq !== 1 || physicalMouseOwnsReview())) {
             if (wandReview?.id !== parsed.id) { retireWand(parsed.id); }
-            return wandReviewQueue;
+            return false;
         }
         const existing = wandPending.get(parsed.id);
-        if (!existing && wandPending.size >= 8) { return wandReviewQueue; }
-        const pending: PendingWandInput = existing ?? { received: performance.now(), packets: new Map() };
+        if (!existing && wandPending.size >= 8) { breakWandReview(parsed.id, "too many holds"); return false; }
+        const pending: PendingWandInput = existing ?? { arrivals: new WandArrivals(streamed), packets: new Map() };
+        if (pending.arrivals.streamed !== streamed || !pending.arrivals.receive(parsed.seq, performance.now())) { return false; }
         if (!existing) { wandPending.set(parsed.id, pending); }
-        // Retries keep their sequence and cannot replace an accepted mode transition. — GPT-6.1 Sol
-        if (pending.packets.has(parsed.seq)) { return wandReviewQueue; }
-        if (pending.packets.size >= 64) {
-            if (wandReview?.id === parsed.id) { return cancelWandReview(); }
-            retireWand(parsed.id);
-            return wandReviewQueue;
+        const failure = pending.arrivals.failure(performance.now());
+        if (failure || pending.packets.size >= 256) {
+            breakWandReview(parsed.id, failure ?? "editor backlog");
+            return false;
         }
         const input = { ...parsed, ready: false };
         pending.packets.set(input.seq, input);
-        pending.received = performance.now();
+        // A complete release can outlive the heartbeat while waiting for Git. A
+        // release behind a gap cannot qualify, even with fresh traffic after it.
+        if (pending.packets.get(pending.arrivals.next - 1)?.phase === "finish") { pending.arrivals.confirmRelease(); }
         wandReviewQueue = wandReviewQueue.then(async () => {
             if (wandPending.get(input.id) !== pending || !vscode.window.state.focused) { return; }
             input.ready = true;
@@ -1823,7 +1833,29 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 wandReview = { id: input.id, seq: 0, direction: input.direction, mode: input.mode };
             }
             await drainWandReview(input.id, pending);
-        }).catch(error => { mouseDebug(`Magic Wand review failed: ${String(error)}`); return cancelWandReview(); });
+        }).catch(error => {
+            mouseDebug(`Magic Wand review failed: ${String(error)}`);
+            if (wandPending.get(input.id) === pending) { breakWandReview(input.id, "review failed"); }
+        });
+        return true;
+    };
+    const wandStreams = new WandReviewStreams(() => vscode.window.state.focused,
+        packet => admitWandReview(packet, true), breakWandReview);
+    const receiveWandReview = (uri: vscode.Uri): Promise<void> => {
+        if (uri.path === "/wand-review/connect") {
+            const id = wandStreamId(uri);
+            if (id && process.platform === "darwin" && !vscode.env.remoteName && !wandPending.has(id) && !wandClosed.has(id)) {
+                return wandStreams.open(id);
+            }
+            return Promise.resolve();
+        }
+        const parsed = parseWandReviewUri(uri);
+        if (!parsed || !vscode.window.state.focused) {
+            for (const [id, pending] of wandPending) { if (!pending.arrivals.streamed) { retireWand(id); } }
+            return wandReview && !wandStreams.has(wandReview.id) && !wandPending.has(wandReview.id)
+                ? cancelWandReview() : Promise.resolve();
+        }
+        if (!wandStreams.has(parsed.id)) { admitWandReview(parsed, false); }
         return wandReviewQueue;
     };
     const drainWandReview = async (id: string, pending: PendingWandInput) => {
@@ -1835,7 +1867,11 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             if(packet.phase==="begin"){
                 await vscode.commands.executeCommand("better-git-vscode.begin-mouse-navigation-hold",{source:"wand",direction:packet.direction});
                 const request = mouseHoldRequests.get("wand");
-                if (wandReview?.id !== id || !request?.active || request !== latestMouseHoldRequest) { return; }
+                if (wandReview?.id !== id) { return; }
+                if (!request?.active || request !== latestMouseHoldRequest) {
+                    breakWandReview(id, "review unavailable");
+                    return;
+                }
                 request.wandReviewMode = packet.mode;
                 await vscode.commands.executeCommand("better-git-vscode.stage-hold-ready","wand");
                 setStagePreviewModeRequest("wand",packet.mode === "changes");
@@ -3448,6 +3484,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                     const count = pending ? selectedMouseStageItems(pending, wandReview.mode === "changes").length : 0;
                     mouseDebug(`Magic Wand review ended on focus loss without confirmation; ${count} pending, nothing staged.`);
                 }
+                wandStreams.dispose();
                 for (const id of wandPending.keys()) { retireWand(id); }
                 wandReview = undefined;
                 void stageHeldSelectionOnFocusLoss();
