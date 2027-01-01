@@ -4033,8 +4033,8 @@ suite('SCM change navigation E2E', () => {
     }
 
     for (const mode of ['changes', 'files'] as const) {
-        for (const outcome of ['finish', 'lost step', 'lost heartbeat', 'disconnect', 'switch away'] as const) {
-            test(`wand ordered stream ${mode} ${outcome} keeps one selection or cancels safely`, async function () {
+        for (const outcome of ['finish', 'lost step', 'lost heartbeat', 'disconnect', 'switch away', 'disconnect before blur'] as const) {
+            test(`wand ordered stream ${mode} ${outcome} keeps one selection until confirmed or cancelled`, async function () {
                 if (process.platform !== 'darwin' || !process.getuid) { this.skip(); }
                 const ext = vscode.workspace.getConfiguration('extensions');
                 const previous = ext.inspect<string[]>('confirmedUriHandlerExtensionIds')?.globalValue;
@@ -4069,7 +4069,10 @@ suite('SCM change navigation E2E', () => {
                     socket!.write(burst.slice(13));
                     await poll(() => received.length === 92 && activeTabPath() === wsUri(names[1]).path, 'burst acknowledged and step delivered');
                     assert.strictEqual(git('diff --cached --name-only'), '');
-                    if (outcome === 'disconnect') { socket!.destroy(); }
+                    const marked = mode === 'changes' ? [names[0]] : names.slice(0, 2);
+                    const cursor = mode === 'changes' ? '👀' : '💥💥';
+                    await poll(() => badge(names[0]) === '💥💥' && badge(names[1]) === cursor, 'selection settled');
+                    if (outcome === 'disconnect' || outcome === 'disconnect before blur') { socket!.destroy(); }
                     else if (outcome === 'switch away') { await switchAwayFromIsolatedTestWindow(); await focusIsolatedTestWindow(); }
                     else if (outcome === 'finish') { socket!.write(frame('finish', 93)); }
                     else { socket!.write(frame(outcome === 'lost step' ? 'heartbeat' : 'step', 94) + frame('finish', 95)); }
@@ -4080,16 +4083,31 @@ suite('SCM change navigation E2E', () => {
                         await poll(() => git('diff --cached --name-only') === expected, 'only confirmed files staged');
                         await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
                     } else {
-                        await poll(() => !['👀', '💥💥'].includes(String(badge(names[1]))), 'interrupted hold cleared');
-                        for (const phase of ['step', 'finish']) {
-                            await extensionApi.sampleReviewUri!(vscode.Uri.parse('vscode://ethansk.better-git-vscode' + frame(phase, phase === 'step' ? 93 : 94).trim()));
+                        if (outcome === 'disconnect before blur') {
+                            await switchAwayFromIsolatedTestWindow();
+                            await focusIsolatedTestWindow();
                         }
+                        for (const [i, phase] of ['step', 'finish', 'cancel'].entries()) {
+                            await extensionApi.sampleReviewUri!(vscode.Uri.parse('vscode://ethansk.better-git-vscode' + frame(phase, 93 + i).trim()));
+                        }
+                        assert.strictEqual(git('diff --cached --name-only'), '', 'no automatic or stale release');
+                        assert.strictEqual(activeTabPath(), wsUri(names[1]).path, 'interruption cannot rewind the review');
+                        assert.strictEqual(badge(names[0]), '💥💥', 'approved file still visible before any fresh input');
+                        assert.strictEqual(badge(names[1]), cursor);
                         const fresh = randomUUID();
                         const send = (phase: string, seq: number) => extensionApi.sampleReviewUri!(vscode.Uri.parse(
                             'vscode://ethansk.better-git-vscode' + frame(phase, seq).replace(id, fresh).trim()));
-                        await send('begin', 1); await send('step', 2);
-                        await poll(() => names.some(name => ['👀', '💥💥'].includes(String(badge(name)))), 'new selection works immediately');
-                        await send('cancel', 3);
+                        await send('begin', 1);
+                        assert.strictEqual(badge(names[0]), '💥💥');
+                        assert.strictEqual(badge(names[1]), cursor);
+                        if (outcome.startsWith('lost')) {
+                            await send('cancel', 2);
+                            assert.ok(!badge(names[0]), 'explicit cancellation removes the resumed set');
+                        } else {
+                            await send('finish', 2);
+                            assert.strictEqual(git('diff --cached --name-only'), marked.join('\n'));
+                            await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+                        }
                     }
                     assert.strictEqual(git('diff --cached --name-only'), '', 'no unintended index change');
                 } finally {
@@ -4119,9 +4137,21 @@ suite('SCM change navigation E2E', () => {
                     await new Promise(resolve => setTimeout(resolve, 1000));
                 }
             }
-            await poll(() => !badge(names[1]), 'abandoned preview is cleared');
+            if (reason === 'cancel') {
+                await poll(() => !badge(names[1]), 'explicit cancel clears the preview');
+            } else {
+                assert.strictEqual(badge(names[0]), '💥💥', 'a timed out stream keeps the confirmed files');
+                assert.strictEqual(badge(names[1]), '👀');
+            }
             await send('heartbeat', 3); await send('finish', 11);
             assert.strictEqual(git('diff --cached --name-only'), '', 'a late predecessor never releases a retired selection');
+            const nextId = randomUUID();
+            const fresh = (phase: string, seq: number) => extensionApi.sampleReviewUri!(vscode.Uri.parse(
+                `vscode://ethansk.better-git-vscode/wand-review/${phase}?version=1&id=${nextId}&seq=${seq}&direction=next&mode=changes`));
+            await send('cancel', 12);
+            await fresh('begin', 1);
+            assert.strictEqual(badge(names[0]) === '💥💥', reason !== 'cancel', 'only an interruption is resumable');
+            await fresh('cancel', 2);
         });
     }
 
@@ -4181,6 +4211,43 @@ suite('SCM change navigation E2E', () => {
             } finally { await ext.update('confirmedUriHandlerExtensionIds', previous, vscode.ConfigurationTarget.Global); }
         });
     }
+    for (const outcome of ['jump', 'reverse', 'staged elsewhere'] as const) {
+        test(`wand pause resumes after repeated app switches with a ${outcome}`, async () => {
+            const names = ['pause_a.txt', 'pause_b.txt', 'pause_c.txt', 'pause_d.txt'];
+            for (const name of names) { write(name, name); }
+            await refreshUntil(() => names.every(isUntracked), 'pause fixtures');
+            await openPlainAt(names[0], 0); await focusIsolatedTestWindow();
+            const sender = () => {
+                const id = randomUUID();
+                let seq = 0;
+                return (phase: string, direction = 'next') => extensionApi.sampleReviewUri!(vscode.Uri.parse(
+                    `vscode://ethansk.better-git-vscode/wand-review/${phase}?version=1&id=${id}&seq=${++seq}&direction=${direction}&mode=changes`));
+            };
+            const old = sender();
+            await old('begin'); await old('step'); await old('step');
+            assert.deepStrictEqual(names.slice(0, 3).map(badge), ['💥💥', '💥💥', '👀']);
+            for (let i = 0; i < 2; i++) {
+                await switchAwayFromIsolatedTestWindow(); await focusIsolatedTestWindow();
+                assert.deepStrictEqual(names.slice(0, 3).map(badge), ['💥💥', '💥💥', '👀']);
+            }
+            if (outcome === 'jump') { await openPlainAt(names[3], 0); }
+            if (outcome === 'staged elsewhere') {
+                git(`add -- ${names[0]}`);
+                await refreshUntil(() => !isUntracked(names[0]), 'external stage');
+                await poll(() => badge(names[0]) !== '💥💥', 'staged file left the paused selection');
+            }
+            const fresh = sender();
+            await fresh('begin');
+            await old('finish'); await old('cancel');
+            if (outcome === 'reverse') { await fresh('step', 'previous'); }
+            assert.strictEqual(badge(names[outcome === 'jump' ? 3 : outcome === 'reverse' ? 1 : 2]), '👀');
+            await fresh('finish');
+            assert.strictEqual(git('diff --cached --name-only'), names.slice(0, outcome === 'reverse' ? 1 : 2).join('\n'));
+            await vscode.commands.executeCommand('better-git-vscode.undo-last-stage-and-advance');
+            assert.strictEqual(git('diff --cached --name-only'), outcome === 'staged elsewhere' ? names[0] : '');
+        });
+    }
+
     test('wand review app switch never stages an unconfirmed set', async () => {
         const ext = vscode.workspace.getConfiguration('extensions');
         const previous = ext.inspect<string[]>('confirmedUriHandlerExtensionIds')?.globalValue;
@@ -4199,6 +4266,15 @@ suite('SCM change navigation E2E', () => {
             await extensionApi.whenStageTransactionsSettled();
             assert.strictEqual(git('diff --cached --name-only'), '', 'leaving the app is not confirmation');
             await focusIsolatedTestWindow(); await send('cancel', 3);
+            assert.strictEqual(badge(names[0]), '💥💥', 'late cancel cannot clear the paused review');
+            assert.strictEqual(badge(names[1]), '👀');
+            const fresh = randomUUID();
+            const resume = (phase: string, seq: number) => extensionApi.sampleReviewUri!(vscode.Uri.parse(
+                `vscode://ethansk.better-git-vscode/wand-review/${phase}?version=1&id=${fresh}&seq=${seq}&direction=next&mode=changes`));
+            await resume('begin', 1);
+            assert.strictEqual(badge(names[0]), '💥💥');
+            await resume('cancel', 2);
+            assert.ok(!badge(names[0]));
             assert.strictEqual(git('diff --cached --name-only'), '', 'cancellation leaves the index unchanged');
         } finally {
             await focusIsolatedTestWindow();

@@ -47,6 +47,32 @@ export const resumeMouseStagePreview = <T>(
     return { ...selection, marks, cursorIndex: currentIndex, jumpStartIndex: currentIndex, reviewedEndpoint: undefined };
 };
 
+// Ethan: switching apps pauses the Wand's stage set. A new gesture can start on a different
+// file, but leaving the app did not approve the old Eyes preview. Keep the range's direction,
+// pivot and approved endpoint when returning in place. Only live working files can rejoin.
+// Found and fixed by GPT-6.3 Astra.
+export const resumePausedWandSelection = <T>(
+    paused: MouseStageSelection<T>, items: readonly T[], cursorIndex: number, key: (item: T) => string
+): MouseStageSelection<T> => {
+    const indices = new Map(items.map((item, i) => [key(item), i]));
+    const remap = (old: number) => indices.get(key(paused.items[old]));
+    const same = paused.marks.has(paused.cursorIndex) && remap(paused.cursorIndex) === cursorIndex;
+    const preview = mouseStagePreviewIndex(paused);
+    const marks = new Map<number, MarkOrigin>();
+    for (const [old, origin] of paused.marks) {
+        const index = remap(old);
+        if (index !== undefined && (same || old !== preview)) { marks.set(index, same ? origin : "earlier"); }
+    }
+    if (!marks.has(cursorIndex)) { marks.set(cursorIndex, "current"); }
+    const jump = paused.jumpStartIndex;
+    return {
+        ...paused, items, cursorIndex, marks,
+        jumpStartIndex: !same ? cursorIndex : jump === undefined ? undefined : remap(jump),
+        reviewedEndpoint: same && paused.reviewedEndpoint ? { ...paused.reviewedEndpoint, index: cursorIndex }
+            : marks.get(cursorIndex) === "earlier" && !same ? { index: cursorIndex } : undefined,
+    };
+};
+
 // Ethan: reversing the direction that built a range must remove the file being left, even after switching
 // eyes <-> explosion mode. Both modes edit this one set; mode toggles never rebuild a remembered old range.
 const moveToMouseStageItem = <T>(

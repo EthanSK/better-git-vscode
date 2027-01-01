@@ -43,6 +43,7 @@ import {
     planMouseStagePreviewBoundary,
     reconcileMouseStageSelection,
     resumeMouseStagePreview,
+    resumePausedWandSelection,
     selectedMouseStageItems,
 } from "./mouseStageSelection";
 import { MouseHoldChordState, registerMouseShortRelease, resolveAdjacentMouseChord } from "./mouseHoldChord";
@@ -248,6 +249,7 @@ let latestMouseHoldRequest: MouseHoldRequest | undefined;
 let settleOpeningMouseHold: (link: vscode.Uri, ready: boolean) => Promise<void> = async () => undefined;
 let clearStageHoldFeedbackRequest: (source?: MouseReviewSource) => void = () => undefined;
 let recheckMarkedFiles: (repositoryRoot: string) => void = () => undefined;
+let recheckPausedWand: (root: string, unstaged?: ReadonlySet<string>, branch?: string) => void = () => undefined;
 let prepareStageHoldReleaseRequest: (source: MouseReviewSource, request: MouseHoldRequest) => void = () => undefined;
 let completeStageHoldReleaseRequest: (request: MouseHoldRequest) => void = () => undefined;
 let setStagePreviewModeRequest: (source: MouseReviewSource, enabled: boolean) => void = () => undefined;
@@ -395,6 +397,7 @@ const startIndexTransitionObservation = async (context: vscode.ExtensionContext)
                     ...(repo.state.untrackedChanges ?? []), ...(repo.state.mergeChanges ?? [])]
                     .filter(change => change.status !== GitStatus.IGNORED).map(change => change.uri.toString()));
                 const prefix = repo.rootUri.toString().replace(/\/$/, "") + "/";
+                recheckPausedWand(repoRoot, unstaged, repo.state.HEAD?.name ?? repo.state.HEAD?.commit);
                 reviewFilePositions.retain(file => !file.startsWith(prefix) || unstaged.has(file));
                 if (trackedPositionUri?.startsWith(prefix) && !unstaged.has(trackedPositionUri)) {
                     trackedPositionUri = undefined; pendingReviewPosition = undefined; restoredPositionTab = undefined;
@@ -422,6 +425,7 @@ const startIndexTransitionObservation = async (context: vscode.ExtensionContext)
         context.subscriptions.push(git.onDidCloseRepository((repo: any) => {
             subscriptionsByRoot.get(repo.rootUri.fsPath)?.forEach(listener => listener.dispose());
             subscriptionsByRoot.delete(repo.rootUri.fsPath);
+            recheckPausedWand(repo.rootUri.fsPath);
             repositoryDiscoveryOrder.delete(repo.rootUri.toString());
             const prefix = repo.rootUri.toString().replace(/\/$/, "") + "/";
             reviewFilePositions.retain(file => !file.startsWith(prefix));
@@ -1764,13 +1768,42 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         wandReview = undefined;
         await cancelMouseNavigationHold("wand");
     };
+    // On app switch the socket can close BEFORE VS Code reports blur. Treat either order as
+    // a pause, never as a button cancel (which also rewinds the editor). Only the last confirmed
+    // selection survives, never a queued open, release, request or transport ID. — GPT-6.3 Astra
+    const pauseWandReview = () => {
+        if (!wandReview) { return; }
+        const { id, mode } = wandReview;
+        const cancelled = [...(wandPending.get(id)?.packets.values() ?? [])].some(input => input.phase === "cancel");
+        retireWand(id);
+        wandReview = undefined;
+        const request = mouseHoldRequests.get("wand");
+        if (!request?.active || request !== latestMouseHoldRequest) { return; }
+        const active = stageHoldSelections.get("wand");
+        if (!cancelled && active?.request === request) {
+            const { request: _owner, ...selection } = active;
+            const repo = repositoryForReviewUri(selection.items[selection.cursorIndex].uri);
+            const count = selectedMouseStageItems(selection, mode === "changes").length;
+            if (repo && count) {
+                // Stage Files already approved its endpoint. Reopening in Eyes must not unmark it.
+                const saved = mode === "files" ? includeCurrentMouseStageItem(selection)! : selection;
+                pausedWand.set(repo.rootUri.fsPath, { selection: saved, branch: repo.state.HEAD?.name ?? repo.state.HEAD?.commit });
+                mouseDebug(`Magic Wand paused with ${count} marked files. Nothing staged.`);
+            }
+        }
+        request.active = false;
+        mouseHoldRequests.delete("wand");
+        mouseNavigationOrigins.delete("wand");
+        latestMouseHoldRequest = undefined;
+        clearStageHoldFeedback("wand");
+    };
     const breakWandReview = (id: string, reason: string) => {
         if (wandClosed.has(id)) { return; }
         const active = wandReview?.id === id;
         const linked = wandPending.get(id)?.arrivals.streamed;
         mouseDebug(`Magic Wand review stopped (${reason}). No release accepted.`);
-        retireWand(id);
-        if (active) { void cancelWandReview(); }
+        if (active) { pauseWandReview(); }
+        else { retireWand(id); }
         // The stream disconnect tells Receiver to close its review indicator. Older
         // Receivers have no return path. Give the user an actionable message here.
         if (linked === false && vscode.window.state.focused && (active || !wandReview)) {
@@ -1825,7 +1858,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             if (wandPending.get(input.id) !== pending || !vscode.window.state.focused) { return; }
             input.ready = true;
             if (input.phase === "begin") {
-                if (wandReview) { await cancelWandReview(); }
+                if (wandReview) { pauseWandReview(); }
                 if (wandPending.get(input.id) !== pending || !vscode.window.state.focused || physicalMouseOwnsReview()) {
                     retireWand(input.id);
                     return;
@@ -1851,9 +1884,9 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         }
         const parsed = parseWandReviewUri(uri);
         if (!parsed || !vscode.window.state.focused) {
+            if (wandReview && !wandStreams.has(wandReview.id)) { pauseWandReview(); }
             for (const [id, pending] of wandPending) { if (!pending.arrivals.streamed) { retireWand(id); } }
-            return wandReview && !wandStreams.has(wandReview.id) && !wandPending.has(wandReview.id)
-                ? cancelWandReview() : Promise.resolve();
+            return Promise.resolve();
         }
         if (!wandStreams.has(parsed.id)) { admitWandReview(parsed, false); }
         return wandReviewQueue;
@@ -1873,8 +1906,8 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                     return;
                 }
                 request.wandReviewMode = packet.mode;
-                await vscode.commands.executeCommand("better-git-vscode.stage-hold-ready","wand");
                 setStagePreviewModeRequest("wand",packet.mode === "changes");
+                await vscode.commands.executeCommand("better-git-vscode.stage-hold-ready","wand");
             }else if(packet.phase==="cancel"){await cancelWandReview();return;}
             else if(packet.phase==="mode"){
                 const review:NonNullable<typeof wandReview>=wandReview;
@@ -2211,6 +2244,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     let currentReviewTab: vscode.Tab | undefined;
     let currentReviewStaged = false;
     const stageHoldSelections = new Map<MouseReviewSource, ActiveMouseStageSelection>();
+    const pausedWand = new Map<string, { selection: MouseStageSelection<FileChange>; branch?: string }>();
     const releasedStageSelections = new Map<MouseHoldRequest, ActiveMouseStageSelection>();
     let stagePreviewMode: { source: MouseReviewSource; request: MouseHoldRequest } | undefined;
     const bindEyesPlayback = (source: "corsair" | "razer") => {
@@ -2258,6 +2292,21 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
     };
     const selectionUris = (selection: MouseStageSelection<FileChange> | undefined): vscode.Uri[] =>
         selection ? selectedMouseStageItems(selection).map(change => change.uri) : [];
+    const pausedUris = () => [...pausedWand.values()].flatMap(entry => selectionUris(entry.selection));
+    // Never resurrect an approval from a closed worktree, a different branch, or a file
+    // staged elsewhere while focus was away. Keep the other marks by identity.
+    recheckPausedWand = (root, unstaged, branch) => {
+        const entry = pausedWand.get(root);
+        if (!entry) { return; }
+        const { selection } = entry;
+        if (unstaged && entry.branch === branch) {
+            const marks = new Map([...selection.marks].filter(([i]) => unstaged.has(fileChangeKey(selection.items[i]))));
+            if (marks.size === selection.marks.size) { return; }
+            entry.selection = { ...selection, marks };
+            if (!selectedMouseStageItems(entry.selection, true).length) { pausedWand.delete(root); }
+        } else { pausedWand.delete(root); }
+        reviewDecoEmitter.fire(selectionUris(selection));
+    };
     // Ethan: "maybe have a new emoji for this if there've been changes while it's being held for staging."
     // ⚠️ is a marked file that changed on disk after he marked it. Marks only ever change together with a badge
     // repaint, so following that one event covers mouse, wand and keyboard. The 👀 file is not marked yet, so it
@@ -2273,12 +2322,13 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         changed: file => reviewDecoEmitter.fire([vscode.Uri.file(file)]),
     });
     const trackMarkedFiles = (): void => {
-        if (!stageHoldSelections.size) { markedFileChanges.update([]); return; }
+        if (!stageHoldSelections.size && !pausedWand.size) { markedFileChanges.update([]); return; }
         const config = vscode.workspace.getConfiguration("better-git-vscode");
         const enabled = config.get<boolean>("changedMarkIndicator", true) && config.get<string>("currentFileBadge", "🔥🔥");
-        markedFileChanges.update(enabled ? [...stageHoldSelections.values()].flatMap(selection =>
-            selectedMouseStageItems(selection, !!stagePreviewMode && stagePreviewMode.request === selection.request)
-                .filter(change => change.uri.scheme === "file").map(change => change.uri.fsPath)) : []);
+        const marked = [...stageHoldSelections.values()].flatMap(selection =>
+            selectedMouseStageItems(selection, !!stagePreviewMode && stagePreviewMode.request === selection.request));
+        for (const { selection } of pausedWand.values()) { marked.push(...selectedMouseStageItems(selection, true)); }
+        markedFileChanges.update(enabled ? marked.filter(change => change.uri.scheme === "file").map(change => change.uri.fsPath) : []);
     };
     recheckMarkedFiles = root => markedFileChanges.recheck(root);
     context.subscriptions.push(reviewDecoEmitter.event(trackMarkedFiles), markedFileChanges);
@@ -2290,7 +2340,11 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             releasedStageSelections.set(request, selection);
             reviewDecoEmitter.fire([...previous, ...selectionUris(selection)]);
         }
-        else { stageHoldSelections.set(source, selection); }
+        else {
+            const first = !stageHoldSelections.size;
+            stageHoldSelections.set(source, selection);
+            if (first && pausedWand.size) { reviewDecoEmitter.fire(pausedUris()); }
+        }
         requestScmLookahead();
     };
     const scmLookahead = new MacScmReviewLookahead(context.asAbsolutePath("dist/scm-review-scroll"),
@@ -2372,6 +2426,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             stagePreviewMode = undefined;
         }
         if (source) { stageHoldSelections.delete(source); } else { stageHoldSelections.clear(); }
+        if (!stageHoldSelections.size && pausedWand.size) { affected.push(...pausedUris()); }
         if (affected.length) { reviewDecoEmitter.fire(affected); }
         syncKeyboardReviewContext();
     };
@@ -2380,7 +2435,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
         // Ethan: ending the pending session must commit its explosion marks. Eyes still excludes its
         // untouched preview; a file-mode endpoint is marked and must no longer be silently omitted.
         // Capture through the ordinary released-set owner before invalidation stops queued wheel work.
-        // The wand's app-switch cancellation remains separate from explicit stage confirmation.
+        // A paused Wand set still needs explicit stage confirmation.
         const request = latestMouseHoldRequest;
         const owner = [...stageHoldSelections.entries()].find(([source, selection]) =>
             source !== "wand"
@@ -2805,7 +2860,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             if (request && ((!request.active && !request.releaseQueued) || request !== latestMouseHoldRequest)) { return; }
             const anchorIndex = changes.findIndex(change => change.uri.toString() === target.toString());
             // Wand and keyboard have no physically held Next/Previous button fixing the selection direction.
-            const selection = createMouseStageSelection(changes, anchorIndex, origin?.direction ?? "next",
+            let selection = createMouseStageSelection(changes, anchorIndex, origin?.direction ?? "next",
                 source === "wand" || source === "keyboard");
             if (!selection) {
                 if (request?.active && request === latestMouseHoldRequest) { request.stageReadyRequested = false; }
@@ -2813,9 +2868,24 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                 return;
             }
             const previous = selectionUris(request ? activeStageSelection(source, request) : stageHoldSelections.get(source));
+            // Only a fresh, ordered Wand begin with a captured working file can pick up a pause.
+            // Ordinary navigation and mouse/keyboard releases must never inherit this batch.
+            if (source === "wand" && request?.wandReviewMode && request.active) {
+                const repo = repositoryForReviewUri(target);
+                const root = repo?.rootUri.fsPath;
+                const paused = pausedWand.get(root);
+                if (paused) {
+                    pausedWand.delete(root);
+                    previous.push(...selectionUris(paused.selection));
+                    if (paused.branch === (repo.state.HEAD?.name ?? repo.state.HEAD?.commit)) {
+                        selection = resumePausedWandSelection(paused.selection, changes, anchorIndex, fileChangeKey);
+                        mouseDebug(`Magic Wand resumed with ${selectedMouseStageItems(selection, request.wandReviewMode === "changes").length} marked files.`);
+                    }
+                }
+            }
             if (request) { setActiveStageSelection(source, request, { ...selection, request }); }
             else { stageHoldSelections.set(source, { ...selection }); }
-            if (!request?.releaseQueued) { reviewDecoEmitter.fire([...previous, target]); }
+            if (!request?.releaseQueued) { reviewDecoEmitter.fire([...previous, ...selectionUris(selection)]); }
             const direction = origin?.direction;
             mouseDebug(direction
                 ? origin?.navigateOnButtonDown
@@ -3131,6 +3201,16 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
                     color: new vscode.ThemeColor("charts.orange"),
                     propagate: false,
                 };
+            }
+            // Passive badges have no release instructions. Hide them during another input's hold.
+            if (!stageHoldSelections.size && pausedWand.size && vscode.workspace.getConfiguration("better-git-vscode").get<string>("currentFileBadge", "🔥🔥")) {
+                for (const { selection } of pausedWand.values()) {
+                    for (const index of selection.marks.keys()) {
+                        if (selection.items[index].uri.path.toLowerCase() !== uri.path.toLowerCase()) { continue; }
+                        const eyes = index === mouseStagePreviewIndex(selection);
+                        return { badge: eyes ? "👀" : markedFileChanges.has(uri.fsPath) ? "⚠️" : "💥💥", propagate: false };
+                    }
+                }
             }
             if (currentReviewUri && uri.path.toLowerCase() === currentReviewUri.path.toLowerCase()) {
                 // Badge text is configurable (default a colorful emoji for maximum visibility). The Source
@@ -3455,7 +3535,7 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             reviewDecoEmitter.fire([currentReviewUri]);
         }
         if (e.affectsConfiguration("better-git-vscode.changedMarkIndicator") || e.affectsConfiguration("better-git-vscode.currentFileBadge")) {
-            reviewDecoEmitter.fire([...stageHoldSelections.values()].flatMap(selectionUris));
+            reviewDecoEmitter.fire([...[...stageHoldSelections.values()].flatMap(selectionUris), ...pausedUris()]);
         }
     });
 
@@ -3479,14 +3559,9 @@ export function activate(context: vscode.ExtensionContext): BetterGitExtensionAp
             // cancels any still-live keyboard hold; doing it first silently erased the set before capture.
             // Capture retires ownership synchronously, so late key-up/duplicate blur cannot stage it twice.
             if (!state.focused) {
-                if (wandReview) {
-                    const pending = stageHoldSelections.get("wand");
-                    const count = pending ? selectedMouseStageItems(pending, wandReview.mode === "changes").length : 0;
-                    mouseDebug(`Magic Wand review ended on focus loss without confirmation; ${count} pending, nothing staged.`);
-                }
+                pauseWandReview();
                 wandStreams.dispose();
                 for (const id of wandPending.keys()) { retireWand(id); }
-                wandReview = undefined;
                 void stageHeldSelectionOnFocusLoss();
             }
             keyboardKeyMonitor.focus(state.focused);

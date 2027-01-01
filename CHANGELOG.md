@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.10.6
+
+- Switching apps during Magic Wand review keeps your marked files and your place in the review. If the connection drops, resume in the same worktree. Only confirming the set stages it.
+
 ## 1.10.5
 
 - Fixed a stall in Magic Wand Review changes and Stage files. With Wand Receiver 363 or later, each selection uses one connection. If the connection breaks, the unfinished selection is cancelled without staging.

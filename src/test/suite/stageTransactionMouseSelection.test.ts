@@ -8,11 +8,41 @@ import {
     planMouseStagePreviewBoundary,
     reconcileMouseStageSelection,
     resumeMouseStagePreview,
+    resumePausedWandSelection,
     selectedMouseStageItems,
 } from "../../mouseStageSelection";
 
 suite("Mouse stage selection", () => {
     const items = ["a", "b", "c", "d"];
+
+    test("32 reviewed files survive repeated app switches and reverse from the same Eyes preview", () => {
+        const files = Array.from({ length: 33 }, (_, i) => String(i));
+        let selection = createMouseStageSelection(files, 32, "previous", true)!;
+        for (let n = 0; n < 32; n++) { selection = moveMouseStageSelection(selection, -1); }
+        const live = ["new", ...files];
+        for (let n = 0; n < 3; n++) {
+            selection = resumePausedWandSelection(selection, live, 1, x => x);
+            assert.deepStrictEqual(selectedMouseStageItems(selection, true), files.slice(1));
+        }
+        assert.deepStrictEqual(selectedMouseStageItems(moveMouseStageSelection(selection, 1), true), files.slice(2));
+        const top = planMouseStagePreviewBoundary(selection, 1, "previous")!.selection;
+        const approved = planMouseStagePreviewBoundary(top, 0, "previous")!.selection;
+        const back = resumePausedWandSelection(approved, live, 0, x => x);
+        assert.deepStrictEqual(back.reviewedEndpoint, { index: 0, direction: "previous" });
+        assert.deepStrictEqual(selectedMouseStageItems(back, true), live);
+    });
+
+    test("returning on a different working file never approves a skipped preview or a gap", () => {
+        const b = moveMouseStageSelection(createMouseStageSelection(items, 0, "next", true)!, 1);
+        const c = moveMouseStageSelection(b, 1);
+        const jump = resumePausedWandSelection(c, ["a", "c", "new", "d"], 3, x => x);
+        assert.deepStrictEqual(selectedMouseStageItems(jump, true), ["a"], "b was staged elsewhere, c was only viewed");
+        assert.deepStrictEqual(selectedMouseStageItems(moveMouseStageSelection(jump, -1), true), ["a", "d"]);
+        const marked = resumePausedWandSelection(c, items, 0, x => x);
+        assert.deepStrictEqual(selectedMouseStageItems(marked, true), ["a", "b"]);
+        const fileMode = resumePausedWandSelection(includeCurrentMouseStageItem(c)!, items, 3, x => x);
+        assert.deepStrictEqual(selectedMouseStageItems(fileMode, true), ["a", "b", "c"]);
+    });
 
     test("mode confirmation retains members and uses the existing preview approval marker", () => {
         const moved = moveMouseStageSelection(createMouseStageSelection(items, 0)!, 1);
